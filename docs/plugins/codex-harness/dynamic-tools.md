@@ -95,6 +95,11 @@ which nested Code Mode otherwise flattens to text. It also keeps delegated human
 approval on the direct model call: a yielded script cell must not let the model
 finish its turn while that approval is still waiting.
 
+[Restricted turns](/plugins/codex-harness/restricted-turns) load their dynamic
+tools directly and group them under `openclaw_direct` too. The model calls them
+by name, and a large MCP catalog does not count toward the size limit of the
+Code Mode `exec` tool description.
+
 Set `codexDynamicToolsLoading: "direct"` only when connecting to a custom
 Codex app-server that cannot search deferred dynamic tools or when debugging
 the full tool payload.

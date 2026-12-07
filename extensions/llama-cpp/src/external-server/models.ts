@@ -142,6 +142,17 @@ function preservesThinkingChoice(statement: string): boolean {
   return value.toLowerCase() === "false" && /^(?:boolean\s*=\s*)?[Tt]rue$/u.test(mode);
 }
 
+function resolveReasoningEffortLevels(props: LlamaServerPropsWire | undefined): string[] {
+  const advertised = props?.chat_template_caps?.reasoning_effort_levels;
+  if (!Array.isArray(advertised)) {
+    return [];
+  }
+  const levels = advertised.flatMap((level) =>
+    typeof level === "string" && level.trim() ? [level.trim().toLowerCase()] : [],
+  );
+  return [...new Set(levels)];
+}
+
 function hasThinkingSwitch(template: unknown): boolean {
   if (typeof template !== "string" || !template.includes("enable_thinking")) {
     return false;
@@ -270,6 +281,14 @@ export function mapLlamaServerModel(
     hasThinkingSwitch(props?.chat_template) &&
     (props?.chat_template_tool_use === undefined ||
       hasThinkingSwitch(props.chat_template_tool_use));
+  const effortLevels =
+    compat.supportsReasoningEffort && !configuredModelIds?.has(id)
+      ? resolveReasoningEffortLevels(props)
+      : [];
+  if (effortLevels.length > 0) {
+    compat.supportedReasoningEfforts = effortLevels;
+    compat.thinkingLevels = ["off", ...effortLevels.filter((level) => level !== "off")];
+  }
   if (binaryThinking) {
     compat.thinkingLevels = ["off", "low"];
     compat.defaultThinkingLevel = "off";

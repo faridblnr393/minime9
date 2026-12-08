@@ -143,14 +143,20 @@ function preservesThinkingChoice(statement: string): boolean {
 }
 
 function resolveReasoningEffortLevels(props: LlamaServerPropsWire | undefined): string[] {
-  const advertised = props?.chat_template_caps?.reasoning_effort_levels;
-  if (!Array.isArray(advertised)) {
+  const caps = props?.chat_template_caps;
+  if (!caps || !Array.isArray(caps.reasoning_effort_levels)) {
     return [];
   }
-  const levels = advertised.flatMap((level) =>
-    typeof level === "string" && level.trim() ? [level.trim().toLowerCase()] : [],
+  const normalize = (values: unknown): string[] =>
+    Array.isArray(values)
+      ? values.flatMap((value) =>
+          typeof value === "string" && value.trim() ? [value.trim().toLowerCase()] : [],
+        )
+      : [];
+  const rejected = new Set(normalize(caps.reasoning_effort_rejected));
+  return [...new Set(normalize(caps.reasoning_effort_levels))].filter(
+    (level) => !rejected.has(level),
   );
-  return [...new Set(levels)];
 }
 
 function hasThinkingSwitch(template: unknown): boolean {
@@ -287,7 +293,10 @@ export function mapLlamaServerModel(
       : [];
   if (effortLevels.length > 0) {
     compat.supportedReasoningEfforts = effortLevels;
-    compat.thinkingLevels = ["off", ...effortLevels.filter((level) => level !== "off")];
+    compat.thinkingLevels = [
+      "off",
+      ...effortLevels.filter((level) => level !== "off" && level !== "none"),
+    ];
   }
   if (binaryThinking) {
     compat.thinkingLevels = ["off", "low"];

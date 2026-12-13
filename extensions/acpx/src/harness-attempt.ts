@@ -2001,6 +2001,8 @@ export async function runAcpHarnessAttempt(params: {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
+    // Only the agent's own answer is reviewed, never the failed-tool notice below.
+    const answer = text;
     if (
       (emptyReply ||
         (text === SILENT_REPLY_TOKEN &&
@@ -2164,8 +2166,8 @@ export async function runAcpHarnessAttempt(params: {
         (input.beforeAgentFinalizeRevisionAttempts ?? 0) >= maxRevisionAttempts
       ) &&
       !cancelled &&
-      text.trim() &&
-      !isSilentReplyText(text)
+      answer.trim() &&
+      !isSilentReplyText(answer)
     ) {
       const finalizeOutcome = await runAgentHarnessBeforeAgentFinalizeHook({
         event: {
@@ -2186,12 +2188,17 @@ export async function runAcpHarnessAttempt(params: {
       });
       assertActive();
       if (!toolFacts?.didDeliverSourceReplyViaMessageTool) {
-        if (finalizeOutcome.action === "revise") {
+        if (finalizeOutcome.action !== "revise") {
+          finalPresentation = finalizeOutcome.finalPresentation;
+        } else if (
+          // A new pass could repeat a committed effect, so keep this reply instead.
+          !toolFacts?.didSendViaMessagingTool &&
+          !toolFacts?.acceptedSessionSpawns.length &&
+          !toolFacts?.successfulCronAdds
+        ) {
           beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
           // The streamed draft was rejected; retract it so the final chat event omits it.
           await publishText("");
-        } else {
-          finalPresentation = finalizeOutcome.finalPresentation;
         }
       }
     }

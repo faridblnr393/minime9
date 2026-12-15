@@ -54,6 +54,7 @@ function completion(text: string): SessionEventReceipt {
     agentId: "main",
     sessionKey: "agent:main:long-task",
     source: "exec",
+    sourceTurnId: "exec:" + text,
     expectedTarget: target,
   } satisfies SessionEventOptions);
 }
@@ -522,10 +523,14 @@ test("honors individual acknowledgements if combining stored results fails", asy
 test("coalesces close completions and keeps waking a long task without a human message", async () => {
   prepareBatch();
   // Five exits inside the settle window share one turn.
-  const burst = ["a", "b", "c", "d", "e"].map(completion);
+  const texts = ["a", "b", "c", "d", "e"];
+  const burst = texts.map(completion);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(mocks.enqueue).toHaveBeenCalledTimes(1);
   expect(mocks.enqueue.mock.calls[0]?.[0]).toBe("a\nb\nc\nd\ne");
+  expect(mocks.enqueue.mock.calls[0]?.[1].execResults).toEqual(
+    texts.map((text) => ({ id: "exec:" + text, length: text.length, unsteered: true })),
+  );
   await Promise.all(burst.map((receipt) => receipt.settled));
 
   // A long task: each completion turn starts the next command. Every result still wakes the chat.

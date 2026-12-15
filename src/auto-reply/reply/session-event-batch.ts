@@ -39,6 +39,7 @@ type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   queueKey: string;
   retired: boolean;
   mode: BatchMode;
+  handoff?: Promise<void>;
   releaseAuthority?: () => void;
   settled: Deferred<SessionEventOutcome>;
   accepted: Deferred<Awaited<SessionEventReceipt["accepted"]>>;
@@ -86,6 +87,7 @@ export function enqueueBatchedSessionEventForHost(
   text: string,
   options: SessionEventOptions,
   mode: BatchMode = "shared",
+  handoff?: Promise<void>,
 ): BatchReceipt {
   const target = options.expectedTarget;
   if (!target || options.occurrences || isCronRunSessionKey(options.sessionKey)) {
@@ -118,6 +120,7 @@ export function enqueueBatchedSessionEventForHost(
     queueKey: resolveSystemEventQueueKey(sessionKey, agentId),
     retired: false,
     mode,
+    handoff,
     settled: createDeferredCore(),
     accepted: createDeferredCore(),
   };
@@ -254,9 +257,29 @@ function startGroup(key: string, held: HeldOccurrence[]) {
     }
     group.push(member);
   }
+  const pending = group.filter((member) => member.handoff !== undefined);
+  if (pending.length) {
+    void Promise.allSettled(
+      pending.map((member) => Promise.race([member.handoff, member.settled.promise])),
+    ).then(() => {
+      for (const member of pending) {
+        member.handoff = undefined;
+      }
+      startGroup(key, held);
+    });
+    return;
+  }
   held.splice(0, group.length);
   const occurrences = group.map((member) => member.occurrence);
   const text = occurrences.map((event) => event.text).join("\n");
+  const entries = group.flatMap(
+    ({ options, occurrence }) =>
+      options.execResults ??
+      (options.sourceTurnId
+        ? [{ id: options.sourceTurnId, length: occurrence.text.length, unsteered: true as const }]
+        : []),
+  );
+  const execResults = entries.length > 1 ? entries : group[0]?.options.execResults;
   const storedResults = group.flatMap(({ options }): Owed[] =>
     options.execResultStored && options.sourceTurnId && options.expectedTarget.storePath
       ? [
@@ -276,8 +299,8 @@ function startGroup(key: string, held: HeldOccurrence[]) {
     for (const member of group) {
       member.batch = batch;
     }
-    void fold(head, others).then(
-      () => startSharedTurn(key, held, group, target, occurrences, text),
+    void fold({ ...head, execResults }, others).then(
+      () => startSharedTurn(key, held, group, target, occurrences, text, execResults),
       (error: unknown) => {
         for (const member of group) {
           if (batch.cancelled.has(member)) {
@@ -292,7 +315,7 @@ function startGroup(key: string, held: HeldOccurrence[]) {
     );
     return;
   }
-  startSharedTurn(key, held, group, target, occurrences, text);
+  startSharedTurn(key, held, group, target, occurrences, text, execResults);
 }
 
 function refuseSharedTurn(
@@ -327,6 +350,7 @@ function startSharedTurn(
   target: HeldOccurrence["options"]["expectedTarget"],
   queued: HeldOccurrence["occurrence"][],
   text: string,
+  execResults: Owed["execResults"],
 ) {
   const first = group[0]!;
   let combined: HeldOccurrence["occurrence"] | undefined;
@@ -359,7 +383,12 @@ function startSharedTurn(
     receipt = withPluginRuntimeGatewayContextResolver(
       resolveGatewayContext,
       () =>
-        enqueueSessionEventForHost(text, { ...first.options, expectedTarget: target, occurrences }),
+        enqueueSessionEventForHost(text, {
+          ...first.options,
+          execResults,
+          expectedTarget: target,
+          occurrences,
+        }),
       { inheritRequestScope: false },
     );
   } catch (error) {

@@ -579,6 +579,7 @@ export async function runAcpHarnessAttempt(params: {
   }
   let replaySafe = true;
   let userQuestionDelivered = false;
+  let userApprovalDelivered = false;
   let staleRetried = false;
   let text = "";
   let preToolFallbackText = "";
@@ -1581,6 +1582,7 @@ export async function runAcpHarnessAttempt(params: {
     const requestApproval: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
+        userApprovalDelivered = true;
         const decision = await resolveAcpPermissionRequest({
           approvals: hostCapabilityApprovals(input.hostCapabilities),
           label: params.label,
@@ -2275,7 +2277,8 @@ export async function runAcpHarnessAttempt(params: {
         !toolFacts?.successfulCronAdds &&
         !toolFacts?.hadPotentialSideEffects &&
         !ranOutsideHost &&
-        !userQuestionDelivered
+        !userQuestionDelivered &&
+        !userApprovalDelivered
       ) {
         beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
       }

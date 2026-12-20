@@ -28,7 +28,7 @@ import {
   recordRequesterHandoff,
   resolveRequesterDeliveryOutcome,
 } from "./subagent-delivery-state.js";
-import { resolveAnnounceDeliveryDeadline } from "./subagent-registry-cleanup.js";
+import { requesterRetryAt, resolveAnnounceDeliveryDeadline } from "./subagent-registry-cleanup.js";
 import {
   retireSupersededCleanupIfNeeded,
   beginSubagentCleanup,
@@ -267,6 +267,7 @@ export const startSubagentAnnounceCleanupFlow = (
       current.requesterSettleWake?.requesterYieldBatch === true) ||
     current.requesterSettleWake?.rearmGeneration !== requesterSettleGeneration;
   let latestDeliveryError = getDeliveryLastError(entry);
+  let retryAt: number | undefined;
   let committedDeliveryOwner: SubagentRunRecord | undefined;
   let waitForRequesterDelivery: (() => Promise<void> | undefined) | undefined;
   let childCleanupPending = false;
@@ -326,6 +327,7 @@ export const startSubagentAnnounceCleanupFlow = (
       }),
       cleanupGeneration,
       stateContext,
+      { retryAt: handedOff || shouldCreditPriorDelivery ? undefined : retryAt },
     );
   };
 
@@ -396,6 +398,7 @@ export const startSubagentAnnounceCleanupFlow = (
         assertCurrent();
       }
       const delivery = resolveRequesterDeliveryOutcome([entry], observedDelivery);
+      retryAt = requesterRetryAt([entry], delivery);
       if (
         !acceptsAnnounceDeliveryResult(delivery, {
           delivered: entry.delivery?.status === "delivered",

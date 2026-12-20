@@ -6,6 +6,7 @@ import {
 } from "../../../../src/shared/plugin-notice.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { readSkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
+import { readSavedTaskResults } from "../../../../src/shared/subagent-saved-results.js";
 import {
   isOpenClawAutomationResultMessage,
   isOpenClawDeliveryMirrorAssistantMessage,
@@ -17,6 +18,7 @@ import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-syst
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import type { ChatItem, NormalizedMessage } from "../../lib/chat/chat-types.ts";
 import {
+  nativeHistoryMessageSourceId,
   readChatThreadMessageIdentity,
   userTurnRunId,
 } from "../../lib/chat/history-message-identity.ts";
@@ -144,6 +146,21 @@ export function projectChatSystemNotice(
       },
     ];
   }
+  if (raw?.role === "custom" && raw.customType === "subagent-completion-notice") {
+    const savedTaskResults = readSavedTaskResults(asRecord(raw.details)?.savedResults);
+    if (savedTaskResults) {
+      return [
+        {
+          kind: "notice",
+          key: item.key,
+          text: "",
+          timestamp: readMessage()?.timestamp ?? 0,
+          savedTaskMessageId: nativeHistoryMessageSourceId(item.message) ?? undefined,
+          savedTaskResults,
+        },
+      ];
+    }
+  }
   if (raw?.role === "custom" && raw.customType === "subagent-delivery-failed") {
     const title = t("chat.toolCards.subagentResultDeliveryFailed");
     const error = extractTextCached(item.message) ?? "";
@@ -213,6 +230,13 @@ export function projectChatSystemNotice(
     }
   }
   const provenance = asRecord(raw?.provenance);
+  if (
+    raw?.role === "user" &&
+    provenance?.kind === "internal_system" &&
+    provenance.sourceTool === "subagent_results_resume"
+  ) {
+    return [];
+  }
   let pendingText: string | undefined;
   if (pending?.status === "cancelled") {
     const { endCause, canResend } = pending;

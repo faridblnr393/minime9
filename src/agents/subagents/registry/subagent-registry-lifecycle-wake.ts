@@ -443,7 +443,7 @@ export function scheduleRequesterSettleWake(
     return;
   }
   const evaluation: RequesterSettleWakeEvaluation = { entry };
-  let descendantWait: RequesterSettleWakeWait | undefined;
+  let wakeWait: RequesterSettleWakeWait | undefined;
   context.activeRequesterSettleWakes.set(scope, evaluation);
   const stateContext = originalContext ?? captureOpenClawStateWorkerContext();
   const admittedIdentity = captureRequesterSettleRunIdentity(entry);
@@ -505,6 +505,7 @@ export function scheduleRequesterSettleWake(
       stateContext,
       admittedWake,
       release: (members) => releaseRequesterSettleWakeBatch(context, members, rearmGeneration),
+      resume: (member) => scheduleRequesterSettleWake(context, member.runId, member, stateContext),
     });
     await settleObserved();
   };
@@ -523,6 +524,17 @@ export function scheduleRequesterSettleWake(
             }
             if (publishDispatch) {
               await publishDispatch();
+            }
+            const wake = params.runs.get(entry.runId)?.requesterSettleWake;
+            if (
+              wake?.status === "pending" &&
+              wake.attemptCount > 0 &&
+              (wake.batchRunIds?.includes(entry.runId) || wake.pauseNotice) &&
+              wake.nextAttemptAt !== undefined &&
+              wake.nextAttemptAt > Date.now()
+            ) {
+              wakeWait = { entry, deadline: wake.nextAttemptAt };
+              return;
             }
             for (let preparationAttempt = 0; ; preparationAttempt++) {
               evaluation.evaluated = entry;
@@ -546,7 +558,7 @@ export function scheduleRequesterSettleWake(
                     );
                   },
                   onDescendantsPending: (deadline) => {
-                    descendantWait = { entry, deadline };
+                    wakeWait = { entry, deadline };
                   },
                   transitionBatch: async (batch, state, onPublished, requesterDelivery) => {
                     if (!isSourceCurrent()) {
@@ -746,8 +758,8 @@ export function scheduleRequesterSettleWake(
         const rearm = evaluation.rearm;
         if (rearm) {
           scheduleRequesterSettleWake(context, rearm.runId, rearm, stateContext);
-        } else if (descendantWait && isSourceCurrent()) {
-          const waiting = descendantWait;
+        } else if (wakeWait && isSourceCurrent()) {
+          const waiting = wakeWait;
           context.waitingRequesterSettleWakes.set(scope, waiting);
           if (waiting.deadline !== undefined) {
             waiting.timer = setTimeout(

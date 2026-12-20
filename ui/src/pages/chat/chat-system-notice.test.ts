@@ -469,6 +469,48 @@ describe("server notices without a dedicated renderer", () => {
     },
   });
 
+  it("keeps terminal reasons readable without turning saved statuses into failures", () => {
+    const completion = (content: string) =>
+      custom("subagent-completion-notice", { content }).message;
+    const single =
+      'Couldn\'t deliver the automatic follow-up from "Check docs" because the AI service is busy. Its status is saved for the next turn.';
+    const batch =
+      "Couldn't deliver automatic follow-ups from 2 helpers. Their statuses are saved for the next turn.";
+    const items = render(
+      [
+        completion(single),
+        completion(batch),
+        completion(
+          'Task "Review changes" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
+        ),
+      ],
+      [],
+    );
+    expect(items).toMatchObject([
+      { kind: "notice", text: single },
+      { kind: "notice", text: batch },
+      { kind: "notice", failure: true, text: 'Task "Review changes" needs your input' },
+    ]);
+    expect(items.filter((item) => item.kind === "notice" && item.failure)).toHaveLength(1);
+  });
+
+  it("projects saved tasks from structured state, independent of message wording or tool visibility", () => {
+    const savedTaskResults = {
+      id: "saved-run",
+      sessionId: "session",
+      reason: "sign_in",
+      tasks: [
+        { runId: "review", sessionKey: "agent:main:subagent:review", label: "Review changes" },
+      ],
+    };
+    const message = custom("subagent-completion-notice", {
+      content: "Provider text must not choose the UI.",
+      details: { runId: "saved-run", savedResults: savedTaskResults },
+    }).message;
+    expect(render([message], [])).toMatchObject([{ kind: "notice", text: "", savedTaskResults }]);
+    expect(JSON.stringify(render([message], []))).not.toContain("Provider text");
+  });
+
   it("keeps unknown text visible without a sender or heading", () => {
     const message = custom("example.future-notice").message;
     const items = render([message], []);

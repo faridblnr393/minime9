@@ -20,7 +20,7 @@ import {
 import {
   hasScribeSetup,
   jobConversationKey,
-  statusFromText,
+  reportedDone,
   type ScribeJob,
   type ScribeSnapshot,
 } from "./scribes-state.js";
@@ -168,6 +168,15 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
 }
 
 export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
+  const { intent } = await host.request<{
+    intent?: { id: string; agents: string[]; rollback?: string } | null;
+  }>("memory.knowledgeImport.state", { operation: "read" });
+  if (intent === null) {
+    return;
+  }
+  if (!intent || intent.rollback || !intent.agents.length) {
+    throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+  }
   const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
   const failure = (id: string, reason: "importStore" | "importTools" | "importIncomplete") => {
     const row = host.agents.rows.find((entry) => entry.id === id);
@@ -178,58 +187,97 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
       t(`knowledge.scribes.${reason}${agent ? "" : "Unnamed"}`, { agent: agent ?? "" }),
     );
   };
-  const unsupported = agents.find((agent) => !agent.binding);
+  const unsupported = intent.agents.find((id) => !agents.find((agent) => agent.id === id)?.binding);
   if (unsupported) {
-    throw failure(unsupported.id, "importStore");
-  }
-  if (!agents.length) {
-    throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+    throw failure(unsupported, "importStore");
   }
   const scribe = scribeById("memory")!;
   const setup = scribeSetup("memory", "once", defaultOptions("memory"));
   const text = setupPrompt(setup);
-  for (const { id } of agents) {
-    const incomplete = () => failure(id, "importIncomplete");
+  const displayName = scribeLabel(scribe);
+  const importAgent = async (id: string) => {
+    const key = `agent:${id}:dashboard:knowledge-memory-switch-${intent.id}`;
+    const runId = setupIdempotencyKey("memory", key, intent.id);
+    const describe = async () =>
+      (
+        await host.request<{
+          session: { archived?: boolean; status?: string; activeRunIds?: string[] } | null;
+        }>("sessions.describe", { key, agentId: id })
+      ).session;
     try {
-      const run = await startScribe(
-        host,
-        base,
-        { scribe, jobs: [], status: "available" },
-        id,
-        setup,
-        text,
-        crypto.randomUUID(),
-      );
-      if (!run?.runId) {
-        throw incomplete();
+      let session = await describe();
+      if (!session) {
+        await host.request("sessions.create", {
+          key,
+          agentId: id,
+          displayName,
+          surface: "plugin-dock",
+          idempotencyKey: `knowledge:memory-switch:${intent.id}:${id}`,
+        });
       }
+      const { inputReceipts } = await host.request<{
+        inputReceipts?: { runId: string; cancelled?: boolean }[];
+      }>("chat.history", { sessionKey: key, agentId: id, limit: 1, inputRunIds: [runId] });
+      const accepted = inputReceipts?.find((receipt) => receipt.runId === runId);
+      if (accepted?.cancelled) {
+        throw failure(id, "importIncomplete");
+      }
+      if (!accepted) {
+        await startScribe(
+          host,
+          base,
+          { scribe, jobs: [], status: "available", session: { key, displayName, ...session } },
+          id,
+          setup,
+          text,
+          intent.id,
+        );
+      }
+      let unsettled = 0;
       while (true) {
-        const result = await host.request<{
-          status: string;
-          endedAt?: number;
-          pendingError?: boolean;
-          terminalReply?: { text?: string };
-        }>("agent.wait", { runId: run.runId, timeoutMs: 15000 });
-        if (result.status === "pending" || result.pendingError) {
+        session = await describe();
+        if (!session) {
+          throw failure(id, "importIncomplete");
+        }
+        const running =
+          Boolean(session.activeRunIds?.length) ||
+          session.status === "queued" ||
+          session.status === "running";
+        unsettled = running ? 0 : unsettled + 1;
+        if (running || ((!session.status || session.status === "interrupted") && unsettled <= 60)) {
           await new Promise<void>((resolve) => {
-            setTimeout(resolve, 1000);
+            setTimeout(resolve, 2000);
           });
           continue;
         }
-        if (result.status === "timeout" && result.endedAt === undefined) {
-          continue;
+        const { messages } = await host.request<{ messages?: unknown[] }>("chat.history", {
+          sessionKey: key,
+          agentId: id,
+          limit: 100,
+        });
+        if (!reportedDone(messages ?? [])) {
+          throw failure(id, "importIncomplete");
         }
-        if (
-          result.status !== "ok" ||
-          statusFromText(result.terminalReply?.text ?? "")?.state !== "done"
-        ) {
-          throw incomplete();
-        }
-        break;
+        return;
       }
     } catch (error) {
-      throw error instanceof MissingScribeTools ? failure(id, "importTools") : incomplete();
+      if (error instanceof MissingScribeTools) {
+        throw failure(id, "importTools");
+      }
+      if (
+        isRecord(error) &&
+        (error.gatewayCode === "INVALID_REQUEST" || error.gatewayCode === "FORBIDDEN")
+      ) {
+        throw failure(id, "importIncomplete");
+      }
+      throw error;
     }
+  };
+  const errors = (await Promise.allSettled(intent.agents.map(importAgent))).flatMap((outcome) =>
+    outcome.status === "rejected" ? [outcome.reason] : [],
+  );
+  if (errors.length) {
+    throw errors.find((error) => error instanceof MemoryImportError) ?? errors[0];
   }
 }
 

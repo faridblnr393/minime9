@@ -62,8 +62,8 @@ an agent uses conversation search, or its memory includes non-text files. It imp
 as Memory Core, including configured extra paths, even when memory search is off.
 File exclusions still apply. Profile instructions in `USER.md` still load separately at the start of a session.
 
-Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
-runs in a new conversation for each agent, using its default model. Existing
+[Learn from Memory](/plugins/knowledge/scribes) runs in a new conversation
+for each agent, all at once, using each agent's default model. Existing
 import conversations keep their model settings. Each agent reads its own
 `MEMORY.md` and notes from its memory folders, including daily and reset notes.
 Changing the selected agent while the import runs does not stop the other agents. Saved LanceDB memories are copied directly.
@@ -75,9 +75,13 @@ If a note cannot be read or confirmed, the import stays incomplete.
 
 If an import fails, OpenClaw tries to restore Memory Core without overwriting
 newer settings. Original files and any facts already imported stay in place.
-Retry the switch to pick up unfinished work. If the browser closes or loses
-its connection, check each agent under **Knowledge → Scribes**. Run **Learn
-from Memory** there to finish an import.
+Retry the switch to pick up unfinished work. If automatic restoration cannot be
+confirmed after an interrupted switch, open **Settings → Memory → Settings** and
+choose **OpenClaw Memory** under **Memory engine**. The imports run on the
+Gateway, so closing the page doesn't stop them, and a Gateway restart picks
+them up again. Return to **Settings → Memory** to finish the switch. It picks up
+where it left off without repeating imports. If an import can't continue, the
+switch restores your previous memory engine.
 
 To switch without importing, select Knowledge for the memory slot in your configuration:
 

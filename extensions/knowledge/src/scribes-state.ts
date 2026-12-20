@@ -287,6 +287,21 @@ export const runFailed = (run: ScribeRun) => schedulerFailed(run) || run.report?
 
 const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeout"]);
 
+export const reportedDone = (messages: readonly unknown[]) =>
+  messages.some(
+    (message) =>
+      isRecord(message) &&
+      message.role === "assistant" &&
+      message.stopReason !== "toolUse" &&
+      !message.openclawAutomation &&
+      !message.openclawStreamFallback &&
+      message.phase !== "commentary" &&
+      (!isRecord(message.openclawDeliveryMirror) ||
+        message.openclawDeliveryMirror.kind !== "message-tool-source-reply" ||
+        message.openclawDeliveryMirror.final === true) &&
+      statusFromText(messageText(message))?.state === "done",
+  );
+
 function deriveStatus(input: {
   latest?: ScribeRun;
   session?: ScribeSession;

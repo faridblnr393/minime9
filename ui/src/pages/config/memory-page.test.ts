@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
+import type { ControlUiSettingsView } from "../../../../src/plugin-sdk/control-ui-settings.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { configServerTransport } from "../../lib/config/config-suite.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
@@ -66,6 +68,15 @@ function pressTab(element: HTMLElement, tab: string, key = "Enter") {
 it("waits for Knowledge activation and restores Memory Core only on failure", async () => {
   const save = deferred<boolean>();
   const patches: unknown[] = [];
+  let intent: {
+    id: string;
+    agentId: string;
+    baseHash: string;
+    restore: null;
+    hash?: string;
+    rollback?: string;
+  } | null = null;
+  let persistedSnapshot: ReturnType<typeof configSnapshot> | undefined;
   let blocked: "paths" | null = null;
   const persistedWrite = configServerTransport(
     async () => ({
@@ -96,20 +107,63 @@ it("waits for Knowledge activation and restores Memory Core only on failure", as
       { ...addon("active-memory", false), origin: "bundled" },
     ],
     settingsRequest: async (method, params) => {
+      if (method === "memory.knowledgeImport.state") {
+        const p = params as {
+          operation: string;
+          baseHash: string;
+          agentId: string;
+          hash: string;
+          reason: string;
+          rollback?: boolean;
+        };
+        if (p.operation === "prepare") {
+          intent ??= {
+            id: "switch-attempt",
+            baseHash: p.baseHash,
+            agentId: p.agentId,
+            restore: null,
+          };
+        } else if (p.operation === "saved" && intent) {
+          intent = { ...intent, hash: intent.hash ?? p.hash };
+        } else if (p.operation === "rollback" && intent?.hash) {
+          intent = { ...intent, rollback: intent.rollback ?? p.reason };
+        } else if (p.operation === "finish") {
+          expect(p.rollback === true).toBe(Boolean(intent?.rollback));
+          intent = null;
+        }
+        return { intent };
+      }
       if (method === "memory.knowledgeImport.check") {
         return { blocked };
       }
       if (method === "config.patch") {
         patches.push(params);
         if (patches.length === 1 && !(await save.promise)) {
-          throw new Error("Write failed");
+          throw new GatewayRequestError({ code: "INVALID_REQUEST", message: "Write failed" });
         }
-        if (patches.length === 2 || patches.length === 5 || patches.length === 6) {
+        const config = JSON.parse(context.runtimeConfig.state.configSnapshot?.raw ?? "{}");
+        config.plugins ??= {};
+        config.plugins.slots ??= {};
+        const memory = JSON.parse((params as { raw: string }).raw).plugins.slots.memory;
+        if (memory === null) {
+          delete config.plugins.slots.memory;
+        } else {
+          config.plugins.slots.memory = memory;
+        }
+        const persisted = patches.length === 2 || patches.length === 5 || patches.length === 6;
+        persistedSnapshot = configSnapshot(config, persisted ? "saved" : "switched");
+        if (persisted) {
           return persistedWrite.request(method, params);
         }
         return { hash: "switched" };
       }
       return {};
+    },
+    refresh: async () => {
+      if (persistedSnapshot) {
+        context.runtimeConfig.state.configSnapshot = persistedSnapshot;
+        persistedSnapshot = undefined;
+      }
     },
   });
   const run = vi
@@ -221,33 +275,236 @@ it("waits for Knowledge activation and restores Memory Core only on failure", as
   await waitText(element, "Switch to Knowledge", false);
 });
 
-it("restores an applied switch if the page closes during the refresh before import", async () => {
-  const patches: unknown[] = [];
-  const { context, element, refresh } = buildPage({
-    configObject: {},
-    routeData: memoryTabRoute("overview"),
-    selectedAgentId: "main",
-    catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
-    settingsRequest: async (method, params) => {
+it.each(["completed", "failed"] as const)(
+  "resumes a switch after reopening when the save acknowledgment was lost (%s)",
+  async (outcome) => {
+    const saved = deferred<void>();
+    const finished = Promise.withResolvers<void>();
+    onTestFinished(() => finished.resolve());
+    const prepared = { id: "switch-resume", agentId: "ember", baseHash: "before", restore: null };
+    let intent: (typeof prepared & { rollback?: string }) | null = null;
+    let switched = false;
+    let completed = false;
+    const patches: unknown[] = [];
+    const run = vi.fn(() => finished.promise);
+    const settingsRequest: PageOptions["settingsRequest"] = async (method, params) => {
+      if (method === "memory.knowledgeImport.check") {
+        return { blocked: null };
+      }
+      if (method === "memory.knowledgeImport.state") {
+        if (!params || typeof params !== "object" || !("operation" in params)) {
+          throw new Error("Missing switch operation");
+        }
+        if (params.operation === "prepare") {
+          intent = prepared;
+        } else if (params.operation === "rollback" && intent) {
+          intent = { ...intent, rollback: "Birch can’t read its notes." };
+        } else if (params.operation === "finish") {
+          intent = null;
+          completed = true;
+        }
+        return { intent };
+      }
       if (method === "config.patch") {
         patches.push(params);
-        return { hash: "applied" };
+        await saved.promise;
+        switched = true;
+        return { hash: "switched" };
       }
-      return { blocked: null };
+      if (method === "doctor.memory.status") {
+        return {
+          agentId: "ember",
+          provider: "knowledge",
+          embedding: { ok: false, checked: false },
+          health: {
+            status: "ready",
+            message: completed ? "Your saved memories are ready to search." : "Waiting for import.",
+          },
+        };
+      }
+      throw new Error(method);
+    };
+    const overview: ControlUiSettingsView = {
+      placement: { section: "memory", panel: "overview" },
+      mount(container, context) {
+        let epoch = context.props.connectionEpoch;
+        const load = () =>
+          void context
+            .request<{ health: { message: string } }>("doctor.memory.status")
+            .then(({ health }) => (container.textContent = health.message));
+        load();
+        return {
+          update(next) {
+            if (next.connectionEpoch !== epoch) {
+              epoch = next.connectionEpoch;
+              load();
+            }
+          },
+          dispose() {},
+        };
+      },
+    };
+    const open = () => {
+      const config = switched ? { plugins: { slots: { memory: "knowledge" } } } : {};
+      const page = buildPage({
+        configObject: config,
+        routeData: memoryTabRoute("overview"),
+        agents: [{ id: "ember" }],
+        selectedAgentId: "ember",
+        catalog: [
+          engine("memory-core", !switched),
+          { ...engine("knowledge", switched), origin: "bundled" },
+        ],
+        settingsRequest,
+      });
+      Object.assign(page.context.runtimeConfig, { canPatch: true });
+      page.context.runtimeConfig.state.configSnapshot = configSnapshot(
+        config,
+        switched ? "switched" : "before",
+      );
+      const signal = new AbortController().signal;
+      Object.assign(page.context.plugins, {
+        refresh: async () => {},
+        registrations: () => [
+          {
+            key: "knowledge/import-memory",
+            signal,
+            host: createInertViewHost(signal),
+            value: { placement: "memory", run },
+          },
+        ],
+        async loadSettingsView(_placement: unknown, viewSignal: AbortSignal) {
+          return {
+            signal: viewSignal,
+            view: overview,
+            dispose() {},
+          };
+        },
+      });
+      onTestFinished(() => page.element.remove());
+      mountMemoryPage(page.element);
+      return page;
+    };
+    const first = open();
+    await waitText(first.element, "Switch to Knowledge");
+    first.element.querySelector<HTMLButtonElement>(".settings-row button")!.click();
+    await waitForSolid(() => expect(patches).toHaveLength(1));
+    first.element.remove();
+    saved.resolve();
+    await first.runExternalMutation.mock.results[0]!.value;
+    expect(run).not.toHaveBeenCalled();
+    const reopened = open();
+    await waitForSolid(() =>
+      expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" })),
+    );
+    if (outcome === "failed") {
+      finished.reject(
+        Object.assign(new Error("Birch can’t read its notes."), { name: "MemoryImportError" }),
+      );
+      await waitText(reopened.element, "open the Settings tab and choose OpenClaw Memory");
+      await waitForSolid(() => expect(intent).toBeNull());
+    } else {
+      finished.resolve();
+      await waitText(reopened.element, "Your saved memories are ready to search.");
+      await waitText(reopened.element, "Switching to Knowledge", false);
+      expect(reopened.element.textContent).not.toContain("Waiting for import.");
+      expect(intent).toBeNull();
+    }
+    expect(patches).toHaveLength(1);
+    expect(reopened.context.navigate).not.toHaveBeenCalled();
+  },
+);
+
+it("drops a pending switch on reopen when its save never reached the Gateway", async () => {
+  let intent: { id: string; agentId: string; baseHash: string; restore: null } | null = {
+    id: "switch-unsaved",
+    agentId: "ember",
+    baseHash: "before",
+    restore: null,
+  };
+  const methods: string[] = [];
+  const page = buildPage({
+    configObject: {},
+    routeData: memoryTabRoute("overview"),
+    agents: [{ id: "ember" }],
+    selectedAgentId: "ember",
+    catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
+    settingsRequest: async (method, params) => {
+      methods.push(method);
+      if (method === "memory.knowledgeImport.state") {
+        if ((params as { operation?: string }).operation === "finish") {
+          intent = null;
+        }
+        return { intent };
+      }
+      throw new Error(method);
     },
   });
-  Object.assign(context.runtimeConfig, { canPatch: true });
-  context.runtimeConfig.state.configSnapshot = configSnapshot({});
-  refresh.mockImplementationOnce(async () => element.remove());
-  mountMemoryPage(element);
-  await waitText(element, "Switch to Knowledge");
-  element.querySelector<HTMLButtonElement>(".settings-row button")!.click();
-  await waitForSolid(() =>
-    expect(patches[1]).toEqual({
-      baseHash: "applied",
-      raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
-    }),
-  );
+  Object.assign(page.context.runtimeConfig, { canPatch: true });
+  page.context.runtimeConfig.state.configSnapshot = configSnapshot({}, "before");
+  onTestFinished(() => page.element.remove());
+  mountMemoryPage(page.element);
+  await waitForSolid(() => expect(intent).toBeNull());
+  expect(methods).not.toContain("config.patch");
+  await waitText(page.element, "Switch to Knowledge");
+});
+
+it("waits on reopen until a resumed switch's saved setting is active", async () => {
+  let intent: {
+    id: string;
+    agentId: string;
+    baseHash: string;
+    restore: null;
+    hash?: string;
+  } | null = {
+    id: "switch-saved",
+    agentId: "ember",
+    baseHash: "before",
+    restore: null,
+    hash: "saved",
+  };
+  const knowledge = { plugins: { slots: { memory: "knowledge" } } };
+  const run = vi.fn(async () => {});
+  const page = buildPage({
+    configObject: knowledge,
+    routeData: memoryTabRoute("overview"),
+    agents: [{ id: "ember" }],
+    selectedAgentId: "ember",
+    catalog: [engine("memory-core", false), { ...engine("knowledge", true), origin: "bundled" }],
+    settingsRequest: async (method, params) => {
+      if (method === "memory.knowledgeImport.state") {
+        if ((params as { operation?: string }).operation === "finish") {
+          intent = null;
+        }
+        return { intent };
+      }
+      throw new Error(method);
+    },
+  });
+  Object.assign(page.context.runtimeConfig, { canPatch: true });
+  page.context.runtimeConfig.state.configSnapshot = configSnapshot(knowledge, "saved");
+  page.context.runtimeConfig.state.configNeedsApply = true;
+  const signal = new AbortController().signal;
+  Object.assign(page.context.plugins, {
+    refresh: async () => {},
+    registrations: () => [
+      {
+        key: "knowledge/import-memory",
+        signal,
+        host: createInertViewHost(signal),
+        value: { placement: "memory", run },
+      },
+    ],
+  });
+  onTestFinished(() => page.element.remove());
+  mountMemoryPage(page.element);
+  await waitText(page.element, "Switching to Knowledge");
+  flush();
+  expect(run).not.toHaveBeenCalled();
+  page.context.runtimeConfig.state.configNeedsApply = false;
+  page.element.configObject = knowledge;
+  await waitForSolid(() => expect(intent).toBeNull());
+  expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
 });
 
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {

@@ -210,79 +210,158 @@ it.each([
   },
 );
 
-it.each([
-  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
-  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
-  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
-])("describes partial import failures ($name)", async (scenario) => {
-  const { name, identityName, snapshotName, label } = scenario;
+function importHost(
+  sessions: Record<string, { status?: string; messages?: unknown[]; accepted?: boolean }>,
+  rows: { id: string; name?: string; identity?: { name?: string } }[] = [],
+  snapshotNames: Record<string, string> = {},
+) {
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
-  const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
-  const sends: unknown[] = [];
-  let queued = true;
+  const calls: [string, Record<string, unknown>][] = [];
+  const agent = (key: unknown) => String(key).split(":")[1]!;
   const request = async (method: string, params: Record<string, unknown>) => {
+    calls.push([method, params]);
+    if (method === "memory.knowledgeImport.state") {
+      return { intent: { id: "switch-1", agents: Object.keys(sessions) } };
+    }
     if (method === "plugins.sessionAction") {
       return {
         ok: true,
         result:
           params.actionId === "stores_snapshot"
             ? {
-                agents: ["ember", "birch"].map((id) => ({
+                agents: Object.keys(sessions).map((id) => ({
                   id,
-                  name: id === "birch" ? snapshotName : id,
+                  name: snapshotNames[id] ?? id,
                   binding: `agent:${id}`,
                 })),
               }
             : { missing: [] },
       };
     }
-    if (method === "sessions.list") {
-      return {
-        sessions: [
-          {
-            key: "agent:ember:dock:old",
-            displayName: "Scribe · Learn from Memory",
-            model: "old-model",
-          },
-        ],
-      };
+    const session = sessions[agent(params.key ?? params.sessionKey)]!;
+    if (method === "sessions.describe") {
+      return { session: session.accepted ? { key: params.key, status: session.status } : null };
+    }
+    if (method === "sessions.create") {
+      return { key: params.key };
     }
     if (method === "chat.send") {
-      sends.push(params);
-      return { runId: params.agentId };
+      session.accepted = true;
+      session.status = "running";
+      return { runId: params.idempotencyKey };
     }
-    if (method === "agent.wait") {
-      if (queued) {
-        queued = false;
-        return { status: "pending" };
-      }
-      const state = params.runId === "ember" ? "done" : "needs attention";
-      return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
+    if (method === "chat.history") {
+      return params.inputRunIds
+        ? {
+            inputReceipts: session.accepted ? [{ runId: (params.inputRunIds as string[])[0] }] : [],
+          }
+        : { messages: session.messages };
     }
     throw new Error(method);
   };
-  const target = Object.assign({}, host, {
-    request,
-    connection: { ...host.connection, canWrite: true },
-    agents: {
-      ...host.agents,
-      rows: name === undefined ? [] : [{ id: "birch", name, identity: { name: identityName } }],
-    },
-    sessions: { ...host.sessions, create },
-  });
-  await expect(
-    action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow(`${label} couldn’t finish copying memories`);
-  expect(sends).toMatchObject(
-    ["ember", "birch"].map((agentId) => ({
-      agentId,
-      sessionKey: `agent:${agentId}:dock:new`,
-      toolBindings: {
-        knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
-      },
-    })),
+  const run = async () =>
+    action.run({
+      agentId: "main",
+      sessionKey: "main",
+      host: Object.assign({}, host, {
+        request,
+        connection: { ...host.connection, canWrite: true },
+        agents: { ...host.agents, rows },
+      }),
+      signal: host.signal,
+    });
+  return { run, calls };
+}
+
+const reply = (state: string) => ({
+  role: "assistant",
+  content: [{ type: "text", text: `Scribe status: ${state} — Files checked.` }],
+});
+
+it.each([
+  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
+  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
+  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
+])("starts every import at once and describes a partial failure ($name)", async (scenario) => {
+  const { name, identityName, snapshotName, label } = scenario;
+  const sessions: Record<string, { status?: string; messages?: unknown[]; accepted?: boolean }> = {
+    ember: {},
+    birch: {},
+  };
+  const { run, calls } = importHost(
+    sessions,
+    name === undefined ? [] : [{ id: "birch", name, identity: { name: identityName } }],
+    { birch: snapshotName },
   );
+  const result = expect(run()).rejects.toThrow(`${label} couldn’t finish copying memories`);
+  await vi.waitFor(() =>
+    expect(calls.filter(([method]) => method === "chat.send")).toMatchObject(
+      ["ember", "birch"].map((agentId) => [
+        "chat.send",
+        {
+          agentId,
+          sessionKey: `agent:${agentId}:dashboard:knowledge-memory-switch-switch-1`,
+          toolBindings: {
+            knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
+          },
+        },
+      ]),
+    ),
+  );
+  Object.assign(sessions.ember!, { status: "done", messages: [reply("done")] });
+  Object.assign(sessions.birch!, { status: "done", messages: [reply("needs attention")] });
+  await result;
+});
+
+it("stops waiting for an interrupted import that nothing resumes", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { run } = importHost({ main: { accepted: true, status: "interrupted", messages: [] } });
+  const result = expect(run()).rejects.toThrow("couldn’t finish copying memories");
+  await vi.advanceTimersByTimeAsync(130_000);
+  await result;
+});
+
+it("waits through a restart for the resumed import's final report without sending it again", async () => {
+  const sessions = {
+    main: {
+      accepted: true,
+      status: "interrupted",
+      messages: [
+        {
+          ...reply("done"),
+          stopReason: "toolUse",
+          content: [...reply("done").content, { type: "toolCall", name: "knowledge_grep" }],
+        },
+      ] as unknown[],
+    },
+  };
+  const { run, calls } = importHost(sessions);
+  let settled = false;
+  const result = run().finally(() => {
+    settled = true;
+  });
+  await vi.waitFor(
+    () =>
+      expect(calls.filter(([method]) => method === "sessions.describe").length).toBeGreaterThan(1),
+    { timeout: 5000 },
+  );
+  expect(settled).toBe(false);
+  sessions.main.status = "done";
+  await expect(result).rejects.toThrow("couldn’t finish copying memories");
+  sessions.main.messages.push(
+    reply("done"),
+    { role: "user", content: "Thanks" },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "You're welcome." }],
+    },
+  );
+  await expect(run()).resolves.toBeUndefined();
+  expect(calls.map(([method]) => method)).not.toContain("chat.send");
 });
 
 it("reports unsuccessful links as counts on a completed maintenance result", async () => {

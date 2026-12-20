@@ -66,7 +66,7 @@ import { readTalkRealtimeInitialItems } from "../session-history.js";
 import { restoreTalkSessionTarget } from "../session-start.js";
 import { requirePreparedTalkSessionTarget } from "../session-target.js";
 import {
-  markTalkVoiceSessionReady,
+  setTalkVoiceSessionReady,
   prepareTalkVoiceReplacement,
   registerTalkVoiceSession,
 } from "../voice-selection.js";
@@ -193,6 +193,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       config: runtimeConfig,
       agentId,
       configuredInstructions: realtimeConfig.instructions,
+      maxInstructionsUtf8Bytes: providerCapabilities?.maxInstructionsUtf8Bytes,
       sessionKey: target.canonicalKey,
       warn: (message) => context.logGateway.warn(`talk realtime context: ${message}`),
     });
@@ -442,7 +443,12 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
               }
               providerReady = true;
               gatewayControlOwner.control.onReady?.();
-              markTalkVoiceSessionReady(activeVoiceSessionId, ownerConnId, agentId);
+              setTalkVoiceSessionReady(activeVoiceSessionId, ownerConnId, agentId, true);
+            },
+            onUnavailable: () => {
+              providerReady = false;
+              gatewayControlOwner.control.onUnavailable?.();
+              setTalkVoiceSessionReady(activeVoiceSessionId, ownerConnId, agentId, false);
             },
           }
         : undefined;

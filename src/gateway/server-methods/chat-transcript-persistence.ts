@@ -39,7 +39,11 @@ import {
   abortedPartialPersistenceError,
   type AbortedPartialSnapshot,
 } from "./chat-aborted-partial.js";
-import { appendCaptionUsage, findAssistantCaptionBlocks } from "./chat-assistant-caption.js";
+import {
+  appendCaptionUsage,
+  findAssistantCaptionBlocks,
+  prependCaptionPrefix,
+} from "./chat-assistant-caption.js";
 import {
   sanitizeAssistantDisplayText,
   type AssistantDisplayContentBlock,
@@ -145,6 +149,7 @@ export function buildAssistantDisplayRewrite(params: {
   message: Record<string, unknown>;
   displayContent: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  responsePrefix?: string;
   responseUsageLine?: string;
   managedMediaUrls?: readonly string[];
   retainOriginalText?: true;
@@ -249,11 +254,12 @@ export function buildAssistantDisplayRewrite(params: {
           content: prepared.content,
           caption: joinedCaption,
           nativeMirror,
+          responsePrefix: params.responsePrefix,
           usageLine: params.responseUsageLine,
           canonicalMedia: isCanonicalMediaEnrichment,
           excludedBlocks: mediaSourceBlocks,
         })
-      : { blocks: [], usage: "" };
+      : { blocks: [], prefix: "", usage: "" };
   const matchingCaptions = captions.blocks;
   const retainOriginalText =
     params.retainOriginalText || isCanonicalMediaEnrichment || matchingCaptions.length > 0;
@@ -355,11 +361,9 @@ export function buildAssistantDisplayRewrite(params: {
       content.push({ ...block, text: "" });
     }
   }
-  appendCaptionUsage(
-    content,
-    captions.usage,
-    new Set<unknown>([...commentaryBlocks, ...mediaSourceBlocks]),
-  );
+  const captionDecorationExcluded = new Set<unknown>([...commentaryBlocks, ...mediaSourceBlocks]);
+  prependCaptionPrefix(content, captions.prefix, captionDecorationExcluded);
+  appendCaptionUsage(content, captions.usage, captionDecorationExcluded);
   for (const block of prepared.content) {
     if (
       block.type === "text" &&
@@ -690,6 +694,7 @@ export async function rewriteSourceReplyTranscriptMirrors(params: {
 export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: {
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  responsePrefix?: string;
   responseUsageLine?: string;
   idempotencyKey: string;
   managedMediaUrls?: readonly string[];
@@ -714,6 +719,7 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
                 message: target.message,
                 displayContent: params.content,
                 mediaBySource: params.mediaBySource,
+                responsePrefix: params.responsePrefix,
                 responseUsageLine: params.responseUsageLine,
                 managedMediaUrls: params.managedMediaUrls,
               }),
@@ -733,6 +739,7 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
   assistantMessageIndex: number;
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  responsePrefix?: string;
   responseUsageLine?: string;
   expectedGeneration: string | null;
   mediaUrls: readonly string[];
@@ -762,6 +769,7 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
         message: target.message,
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
+        responsePrefix: params.responsePrefix,
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
         retainOriginalText: true,
@@ -784,6 +792,7 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
 export async function enrichAssistantTranscriptMediaForRun(params: {
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  responsePrefix?: string;
   responseUsageLine?: string;
   mediaUrls: readonly string[];
   runId: string;
@@ -801,6 +810,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
         message,
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
+        responsePrefix: params.responsePrefix,
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
         retainOriginalText: true,

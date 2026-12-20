@@ -1,5 +1,5 @@
 import { separateRequestInputs } from "./internal-hooks.js";
-import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
+import { isInterruptingInput, isOpenClawSystemUpdateMessage } from "./operator-messages.js";
 import type { AgentMessage, QueueMode } from "./types.js";
 
 export class PendingMessageQueue {
@@ -58,6 +58,11 @@ export class PendingMessageQueue {
     };
   }
 
+  private batchSize(input: readonly AgentMessage[]): number {
+    const firstSteer = this.mode === "all" ? -1 : input.findIndex(isInterruptingInput);
+    return firstSteer < 0 ? input.length : firstSteer + 1;
+  }
+
   peek(): readonly AgentMessage[] {
     const messages = (this.inFlight.length > 0 ? this.inFlight : this.messages).filter(
       (message) => !isOpenClawSystemUpdateMessage(message),
@@ -65,8 +70,8 @@ export class PendingMessageQueue {
     const boundary = messages.findIndex(
       (message) => this.afterTool.has(message) || separateRequestInputs.has(message),
     );
-    const end = boundary < 0 ? messages.length : boundary;
-    return messages.slice(0, this.mode === "all" ? end : Math.min(1, end));
+    const ready = boundary < 0 ? messages : messages.slice(0, boundary);
+    return ready.slice(0, this.batchSize(ready));
   }
 
   reserve(messages: readonly AgentMessage[]): () => void {
@@ -92,7 +97,7 @@ export class PendingMessageQueue {
 
   hasUndeliveredInput(): boolean {
     const input = (message: AgentMessage) =>
-      !isOpenClawSystemUpdateMessage(message) && !this.cancelled.has(message);
+      !this.cancelled.has(message) && (this.submitted.has(message) || isInterruptingInput(message));
     const held = this.inFlight.filter(input);
     if (held.length > 0) {
       return held.some((message) => !this.submitted.has(message));
@@ -103,7 +108,7 @@ export class PendingMessageQueue {
 
   drain(): AgentMessage[] {
     const input = this.messages.filter((message) => !isOpenClawSystemUpdateMessage(message));
-    let count = this.mode === "all" ? input.length : 1;
+    let count = this.batchSize(input);
     const separate = input.findIndex((message) => separateRequestInputs.has(message));
     if (separate >= 0) {
       count = Math.min(count, Math.max(1, separate));

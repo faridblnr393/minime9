@@ -103,9 +103,6 @@ Configure the provider plugin before selecting its model:
   `choice`, and `sort` questions with relevance scores, which suits matching
   judgments such as the Knowledge recall gate, not rubric scoring.
 - [SubQ](/plugins/subq) connects to hosted SubQ Snap for text/JSON decisions.
-  SubQ retired `subq-snap-preview` on November 11, 2026
-  ([Models page](https://docs.subq.ai/using-the-api/models/)); no SubQ model is
-  listed until the hosted catalog publishes one.
   Configure a protected SubQ credential. This V1 adapter supports text/JSON
   input only; it does not expose the vendor API's image input.
 - [TypeSafe AI](/plugins/typesafe) connects to hosted Jev or a self-hosted System One
@@ -137,6 +134,7 @@ The current plugins declare these model references:
 | `openai/gpt-6-luna`                                  | GPT-6 Luna             | OpenAI Platform API key and Decisions API access       |
 | `openrouter/typesafe/jev-1.14`                       | Jev 1.14               | OpenRouter credential                                  |
 | `perplexity-decisions/pplx-decider-v1.2`             | Decider v1.2           | Perplexity credential                                  |
+| `subq/subq-snap-1.3`                                 | SubQ Snap 1.3          | SubQ credential                                        |
 | `typesafe/jev-1.13.0`                                | Jev 1.13.0             | TypeSafe credential                                    |
 | `typesafe/jev-latest`                                | Jev                    | TypeSafe credential; follows the vendor's latest model |
 | `typesafe/kev-latest`                                | Kev (local server)     | Running System One server and explicit loopback URL    |
@@ -151,7 +149,7 @@ comparison in a benchmark does not establish a native typed Decision endpoint.
 Rerank models have no fixed list: any model you configure under
 `models.providers.rerank` is selectable as `rerank/<model id>`.
 
-The ONNX, SubQ, and TypeSafe AI plugins are currently unpublished candidates. Their setup pages explain
+The ONNX and TypeSafe AI plugins are currently unpublished candidates. Their setup pages explain
 source-checkout use and the packaged host floor. The table describes the plugins' declared models,
 not which artifacts or credentials are ready on your machine.
 

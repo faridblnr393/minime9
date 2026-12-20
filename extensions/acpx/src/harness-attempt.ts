@@ -833,7 +833,7 @@ export async function runAcpHarnessAttempt(params: {
         ...(contained
           ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS }
           : params.agent === "antigravity"
-            ? { hostOwnedTools: ["exec", "process"] }
+            ? { hostOwnedTools: ["exec", "process"], retainNativeTools: true }
             : {}),
         excludedTools: ["sessions_yield"],
       });

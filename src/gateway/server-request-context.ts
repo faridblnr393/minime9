@@ -52,8 +52,6 @@ type GatewayRequestContextRuntime = Pick<
   | "questionManager"
   | "forwardPluginApprovalRequest"
   | "forwardExecApprovalRequest"
-  | "forwardSystemAgentApprovalRequest"
-  | "forwardSystemAgentApprovalResolved"
   | "execApprovalIosPushDelivery"
   | "approvalWebPushDelivery"
   | "approvalChannelDelivery"
@@ -90,7 +88,6 @@ type GatewayRequestContextRuntime = Pick<
   | "unsubscribeSessionMessageEvents"
   | "dedupe"
   | "wizardSessions"
-  | "systemAgentSessions"
   | "findRunningWizard"
   | "purgeWizardSession"
   | "startChannel"
@@ -337,8 +334,6 @@ export function createGatewayRequestContext(
       : undefined,
     forwardPluginApprovalRequest: runtime.forwardPluginApprovalRequest,
     forwardExecApprovalRequest: runtime.forwardExecApprovalRequest,
-    forwardSystemAgentApprovalRequest: runtime.forwardSystemAgentApprovalRequest,
-    forwardSystemAgentApprovalResolved: runtime.forwardSystemAgentApprovalResolved,
     execApprovalIosPushDelivery: runtime.execApprovalIosPushDelivery,
     approvalWebPushDelivery: runtime.approvalWebPushDelivery,
     approvalChannelDelivery: runtime.approvalChannelDelivery,
@@ -608,7 +603,6 @@ export function createGatewayRequestContext(
     registerToolEventRecipient: runtime.toolEventRecipients.add,
     dedupe: runtime.dedupe,
     wizardSessions: runtime.wizardSessions,
-    systemAgentSessions: runtime.systemAgentSessions,
     findRunningWizard: runtime.findRunningWizard,
     purgeWizardSession: runtime.purgeWizardSession,
     getRuntimeSnapshot: runtime.getRuntimeSnapshot,

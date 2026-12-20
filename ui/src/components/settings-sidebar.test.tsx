@@ -3,7 +3,6 @@
 import { createSignal, type Setter } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentIdentityResult } from "../api/types.ts";
-import { currentThemeBranding, setCurrentThemeBranding } from "../app/theme-branding.ts";
 import { i18n, t } from "../i18n/index.ts";
 import { pt_BR } from "../i18n/locales/pt-BR.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
@@ -180,30 +179,6 @@ describe("settings sidebar search", () => {
     expect(active?.getAttribute("aria-current")).toBe("page");
     expect(active?.textContent?.trim()).toBe("Models");
   });
-
-  it.each(["OpenClaw", "Moonbase"])(
-    "links Ask %s and follows branding publications",
-    (brandName) => {
-      const original = currentThemeBranding();
-      const onNavigate = vi.fn();
-      render({ onNavigate });
-      try {
-        if (brandName === "Moonbase") {
-          setCurrentThemeBranding({ ...original, brandName });
-          flush();
-        }
-        const link = container.querySelector<HTMLAnchorElement>(
-          '.settings-sidebar__item[href="/custodian"]',
-        );
-        expect(link?.textContent?.trim()).toBe(`Ask ${brandName}`);
-        link?.click();
-        expect(onNavigate).toHaveBeenCalledWith("custodian");
-      } finally {
-        setCurrentThemeBranding(original);
-        flush();
-      }
-    },
-  );
 
   it("does not match the middle of a word for a short query", () => {
     render({

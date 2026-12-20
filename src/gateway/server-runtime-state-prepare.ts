@@ -426,7 +426,6 @@ export async function prepareGatewayKernelState(params: {
   const terminalLaunchPolicy = createTerminalLaunchPolicy(cfgAtStart);
 
   const { wizardSessions, findRunningWizard, purgeWizardSession } = createWizardSessionTracker();
-  const systemAgentSessions: GatewayRequestContext["systemAgentSessions"] = new Map();
 
   const deps = createDefaultDeps();
   const runtimeStateRef: { current: GatewayServerLiveState | null } = { current: null };
@@ -662,7 +661,6 @@ export async function prepareGatewayKernelState(params: {
     wizardSessions,
     findRunningWizard,
     purgeWizardSession,
-    systemAgentSessions,
     deps,
     runtimeStateRef,
     cronStartState,

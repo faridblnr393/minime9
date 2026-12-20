@@ -233,10 +233,9 @@ to ClawHub installs. Installing from local, npm, Git, or archive sources needs t
 - After editing an installed local TypeScript plugin, use `reload` with its plugin ID. When the
   current turn uses that plugin, use `reloadAndResume`: it ends the turn, reloads, then resumes the
   same conversation. Do not repeat a change that already completed.
-- The tool does not enable a workspace plugin (`<workspace>/.openclaw/extensions`) when
-  [delegated changes](/gateway/permission-modes#delegated-setup-and-repair) are refused for a
-  `guarded`, `workspace`, or `read-only` mode or a restricted exec policy. `autoApproveChanges` and
-  sandboxed runs are unaffected. Run `openclaw plugins enable <plugin-id>` yourself.
+- Workspace plugins (`<workspace>/.openclaw/extensions`) load into the Gateway. The tool does not
+  enable one when the run's command execution is restricted, for example a `guarded`, `workspace`,
+  or `read-only` mode or a restricted exec policy. Run `openclaw plugins enable <plugin-id>` yourself.
 - If activation fails after an install is saved, inspect the result and retry activation instead of
   reinstalling.
 - Results are limited in size. Narrow `list` with `query`, inspect one plugin, or use the Control UI.

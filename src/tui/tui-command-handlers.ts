@@ -148,7 +148,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const setAgent = async (id: string) => {
     await setSession("", normalizeAgentId(id));
-    chatLog.addSystem(`agent set to ${state.currentAgentId}; use /openclaw to return`);
+    chatLog.addSystem(`agent set to ${state.currentAgentId}`);
   };
 
   const beginPickerRequest = (): PickerRequest => {
@@ -600,15 +600,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       args ? sendCommand() : chatLog.addSystem("Usage: /btw <side question>"),
     queue: (_args, sendCommand) => sendCommand(),
     followup: (_args, sendCommand) => sendCommand(),
-    openclaw: (args) => {
-      chatLog.addSystem(
-        args ? `returning to OpenClaw with request: ${args}` : "returning to OpenClaw",
-      );
-      requestExit({
-        exitReason: "return-to-system-agent",
-        ...(args ? { systemAgentMessage: args } : {}),
-      });
-    },
     session: selectionCommand(openSessionSelector, setSession),
     sessions: openSessionSelector,
     model: async (args, sendCommand) => {

@@ -179,7 +179,7 @@ type EnglishCatalog = TranslationMap & {
       | "fileOpenedOnGateway",
       string
     >;
-  custodian: TranslationMap & { autoSetup: TranslationMap & { thisComputer: string } };
+  custodian: TranslationMap;
   debug: TranslationMap & {
     lanes: TranslationMap & Partial<Record<"lane" | "active" | "queued" | "blocked", string>>;
     overlay: TranslationMap & { title: string } & Partial<
@@ -1045,24 +1045,7 @@ const startupEnglish = {
     collapse: "Collapse assistant sidebar",
   },
   custodian: {
-    title: {},
-    subtitleCaretaker: {},
-    exitSetup: {},
-    newAgent: "New agent",
-    hatchDraft: {},
-    placeholder: {},
-    sensitivePlaceholder: {},
-    sensitiveReply: {},
-    cancel: {},
-    send: {},
-    thinking: {},
-    earlier: {},
-    requestFailed: {},
-    sessionRestarted: {},
-    accessRequired: {},
-    autoSetup: { thisComputer: "This computer" },
     history: {},
-    nudge: {},
   },
   mcpServers: {},
   mcpPage: {},

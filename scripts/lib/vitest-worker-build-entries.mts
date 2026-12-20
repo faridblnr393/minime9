@@ -85,6 +85,7 @@ import { pluginRuntimeRetentionEntrypoint } from "../../src/plugins/runtime-rete
 import { processProbeEntrypoints } from "../../src/process/process-probes-runtime.test-support.ts";
 import { execOutputRetentionEntrypoint } from "../../src/process/retention-runtime.test-support.ts";
 import { proxyCaptureNativeProcessEntrypoints } from "../../src/proxy-capture/native-process-runtime.test-support.ts";
+import { groqSetupSdkEntrypoints } from "../../src/setup-inference/setup-inference-groq-sdk.test-support.ts";
 import { workerBundleArchiveEntrypoint } from "../../src/shared/worker-bundle-archive-runtime.test-support.ts";
 import { persistenceRuntimeEntrypoint } from "../../src/skills/library/persistence-runtime.test-support.ts";
 import { gitBackupCommandRuntimeEntrypoint } from "../../src/snapshot/git-backup-command-runtime.test-support.ts";
@@ -99,7 +100,6 @@ import {
   stateLeaseProcessExitRuntimeEntrypoint,
   stateLeaseRetentionRuntimeEntrypoint,
 } from "../../src/state/openclaw-state-lease-runtime.test-support.ts";
-import { groqSetupSdkEntrypoints } from "../../src/system-agent/setup-inference-groq-sdk.test-support.ts";
 import { clientVoiceEntryRuntimeEntrypoint } from "../../src/talk/client-voice-session-runtime.test-support.ts";
 import { templateProjectBuildEntrypoint } from "../../src/templates/project-runtime.test-support.ts";
 import { tempDirEntrypoint } from "../../src/test-helpers/temp-dir-runtime.test-support.ts";
@@ -201,7 +201,7 @@ export const preservedModuleBuildSources = [
   "scripts/ci-failed-tests.mts",
   "scripts/ci-refit-test-timings.mts",
   "scripts/test-group-report.mts",
-  "src/system-agent/setup-inference-detect.ts",
+  "src/setup-inference/setup-inference-detect.ts",
   "src/agents/simple-completion-runtime.ts",
   "src/agents/simple-completion-execution.ts",
   "src/agents/mcp-ui-resource.ts",

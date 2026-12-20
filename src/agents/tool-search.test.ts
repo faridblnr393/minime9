@@ -23,7 +23,6 @@ import { createPromptBuildToolPolicy } from "./embedded-agent-runner/run/attempt
 import { normalizeAgentRuntimeTools } from "./runtime-plan/tools.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
 import { formatToolExecutionErrorMessage } from "./tool-execution-error.js";
-import { filterToolsByPolicy } from "./tool-operation-policy.js";
 import type { ToolOutcomeObservation } from "./tool-outcome-observation.js";
 import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
@@ -45,7 +44,6 @@ import {
 import { setToolTerminalPresentation } from "./tool-terminal-presentation.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { createGatewayTool } from "./tools/gateway-tool.js";
-import { createOpenClawDelegateToolsForRun } from "./tools/openclaw-delegate-tool.js";
 
 const controlNames = [
   TOOL_SEARCH_RAW_TOOL_NAME,
@@ -531,57 +529,46 @@ describe("Tool Search", () => {
     expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(["fake_lookup"]);
   });
 
-  it.each([true, false])(
-    "keeps gateway guidance consistent across surfaces with delegation denied=%s",
-    (denyOpenClaw) => {
-      const expected =
-        "Read Gateway config/schema. Local profile roles: users.getRole; users.setRole assigns or clears (admin). Owner request/operator schedule: update.run, restart, update.cleanup.";
-      const authorizedTools = filterToolsByPolicy(
-        [
-          createGatewayTool(),
-          ...createOpenClawDelegateToolsForRun({ sessionAgentId: "main" }).tools,
-        ],
-        denyOpenClaw ? { deny: ["openclaw"] } : undefined,
-      );
-      const finalizedTools = finalizeAgentTools({
-        tools: authorizedTools,
-        hookContext: {},
-        wrapBeforeToolCallHook: false,
-      });
-      const gateway = expectDefined(
-        finalizedTools.find((tool) => tool.name === "gateway"),
-        "finalized gateway tool",
-      );
+  it("keeps gateway guidance consistent across surfaces", () => {
+    const expected =
+      "Read Gateway config/schema. Local profile roles: users.getRole; users.setRole assigns or clears (admin). Owner request/operator schedule: update.run, restart, update.cleanup.";
+    const finalizedTools = finalizeAgentTools({
+      tools: [createGatewayTool()],
+      hookContext: {},
+      wrapBeforeToolCallHook: false,
+    });
+    const gateway = expectDefined(
+      finalizedTools.find((tool) => tool.name === "gateway"),
+      "finalized gateway tool",
+    );
 
-      expect(finalizedTools.some((tool) => tool.name === "openclaw")).toBe(!denyOpenClaw);
-      expect(gateway.description).toBe(expected);
+    expect(gateway.description).toBe(expected);
 
-      for (const mode of ["tools", "directory"] as const) {
-        const catalogRef = createToolSearchCatalogRef();
-        const config = { tools: { toolSearch: { enabled: true, mode } } };
-        const tools = [...createToolSearchTools({ config, catalogRef }), ...finalizedTools];
+    for (const mode of ["tools", "directory"] as const) {
+      const catalogRef = createToolSearchCatalogRef();
+      const config = { tools: { toolSearch: { enabled: true, mode } } };
+      const tools = [...createToolSearchTools({ config, catalogRef }), ...finalizedTools];
 
-        if (mode === "directory") {
-          applyToolSchemaDirectoryCatalog({ tools, config, catalogRef });
-        } else {
-          applyToolSearchCatalog({ tools, config, catalogRef });
-        }
-
-        const entry = expectDefined(
-          catalogRef.current?.entries.find((candidate) => candidate.name === "gateway"),
-          `${mode} gateway catalog entry`,
-        );
-
-        expect(entry).toMatchObject({ description: expected, tool: { description: expected } });
-        const directory = buildToolSchemaDirectoryPrompt({ config, catalogRef });
-        expect(directory.split("\n")[0]).toBe("Deferred tools: gateway");
-        expect(directory).not.toContain(expected);
-        expect(resolveToolSearchCatalogTool({ config, catalogRef }, "gateway")?.description).toBe(
-          expected,
-        );
+      if (mode === "directory") {
+        applyToolSchemaDirectoryCatalog({ tools, config, catalogRef });
+      } else {
+        applyToolSearchCatalog({ tools, config, catalogRef });
       }
-    },
-  );
+
+      const entry = expectDefined(
+        catalogRef.current?.entries.find((candidate) => candidate.name === "gateway"),
+        `${mode} gateway catalog entry`,
+      );
+
+      expect(entry).toMatchObject({ description: expected, tool: { description: expected } });
+      const directory = buildToolSchemaDirectoryPrompt({ config, catalogRef });
+      expect(directory.split("\n")[0]).toBe("Deferred tools: gateway");
+      expect(directory).not.toContain(expected);
+      expect(resolveToolSearchCatalogTool({ config, catalogRef }, "gateway")?.description).toBe(
+        expected,
+      );
+    }
+  });
 
   it("lists only deferred tools while keeping direct tools searchable in directory mode", async () => {
     const catalogRef = createToolSearchCatalogRef();

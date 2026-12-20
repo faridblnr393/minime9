@@ -326,8 +326,10 @@ answer. It does not run on `/stop` or a user abort.
 | Nothing                           | Continues normally.                                          |
 
 Handlers have a 15s default budget; a timeout is logged and other handlers' decisions
-are kept. The embedded runner supports this hook, and Codex native `Stop` hooks are
-relayed into it. The Copilot harness does not dispatch it.
+are kept. The embedded runner, the native hook relay and the ACPX harness support this
+hook, and Codex native `Stop` hooks are relayed into it. The Copilot harness does not
+dispatch it. On ACP (ACPX) turns, a registered `before_agent_finalize` hook holds the
+candidate text until the hook accepts it, so the reply does not stream live.
 
 Add `retry` to bound repeated revision requests within a run:
 
@@ -356,7 +358,7 @@ session-keyed or run-keyed map, because a run can contain several attempts.
 - The first presentation in hook priority order wins.
 - A revision decision discards the candidate's presentation. An explicit `finalize`
   that follows a revision can carry only its own presentation.
-- Only natural final answers in the embedded runner support this. It does not apply
+- Only natural final answers in the embedded runner and on ACP (ACPX) turns support this. It does not apply
   to empty, silent, failed, canceled, or incomplete turns, explicit tool or approval
   output, the native Codex relay, Copilot, or settled-tool finalization.
 - The flag does not say whether the destination renders cards.

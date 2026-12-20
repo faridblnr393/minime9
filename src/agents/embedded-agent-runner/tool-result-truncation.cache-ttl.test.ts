@@ -86,7 +86,7 @@ function settings(config: AgentContextPruningConfig = { mode: "cache-ttl" }) {
 }
 
 type PruningOptions = Partial<
-  Omit<Parameters<typeof pruneExpiredCacheTtlToolResults>[0], "messages" | "settings">
+  Omit<Parameters<typeof pruneExpiredCacheTtlToolResults>[0], "messages">
 >;
 function project(messages: AgentMessage[], options: PruningOptions = {}): AgentMessage[] {
   return pruneExpiredCacheTtlToolResults({

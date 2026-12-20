@@ -26,7 +26,9 @@ import * as cliOutputLifecycle from "./cli-output-lifecycle.js";
 import { createClaudeNativeReplies } from "./cli-output-native-replies.js";
 import {
   claudeSnapshotEndsAtTool,
+  createClaudeDiagnosticTracker,
   decodeCliRecords,
+  isClaudeAssistantDiagnostic,
   isClaudeStreamJsonDialect,
   createClaudeTaskResultFilter,
   isClaudeSyntheticNoResponse,
@@ -98,6 +100,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let sawClaudeSyntheticNoResponse = false;
   const toolTracker = createToolUseTracker();
   const acceptsTaskResult = createClaudeTaskResultFilter();
+  const observeDiagnostic = claudeStreamJson ? createClaudeDiagnosticTracker() : undefined;
   const reportToolEvents = Boolean(params.onToolUseStart || params.onToolResult);
   const trackTools = claudeStreamJson || reportToolEvents || Boolean(params.onToolInputDelta);
   const outputLimits = CLI_STREAM_JSON_OUTPUT_LIMITS;
@@ -332,6 +335,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (parseErrorText) {
       return;
     }
+    const diagnostic = observeDiagnostic?.(parsed);
     const attributedParentToolUseId = readClaudeAttributedSubagentProgressId(parsed);
     if (attributedParentToolUseId) {
       params.onAttributedSubagentProgress?.(attributedParentToolUseId);
@@ -364,8 +368,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         : undefined;
     if (assistant) {
       if (claudeStreamJson) {
-        if (parsed.error === "authentication_failed") {
+        if (isClaudeAssistantDiagnostic(parsed)) {
           params.onAssistantMessage?.(assistant);
+          if (assistant.model === "<synthetic>") {
+            params.onObservedModel?.(assistant.model);
+            sawClaudeSyntheticNoResponse ||= isClaudeSyntheticNoResponse(parsed);
+          }
           return;
         }
         const messageId = typeof assistant.id === "string" ? assistant.id : undefined;
@@ -387,9 +395,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       params.onAssistantMessage?.(assistant);
       params.onObservedModel?.(assistant.model);
-      if (claudeStreamJson && isClaudeSyntheticNoResponse(parsed)) {
-        sawClaudeSyntheticNoResponse = true;
-      }
     }
     const geminiErrorText = geminiStreamJson && readGeminiCliStreamJsonError(parsed);
     if (
@@ -428,7 +433,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       resetReplySegment();
     }
 
-    const result = parseClaudeCliJsonlResult({ backend, providerId, parsed, sessionId, usage });
+    const result = parseClaudeCliJsonlResult(
+      { backend, providerId, parsed, sessionId, usage },
+      diagnostic,
+    );
     if (result) {
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";

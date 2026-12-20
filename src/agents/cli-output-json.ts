@@ -4,8 +4,10 @@ import type { CliOutput, CliUsage } from "./cli-output-contracts.js";
 import {
   collectCliText,
   collectExplicitCliErrorText,
+  createClaudeDiagnosticTracker,
   createClaudeTaskResultFilter,
   decodeCliRecords,
+  isClaudeAssistantDiagnostic,
   isClaudeCliProvider,
   isClaudeStreamJsonDialect,
   isClaudeSubagentRecord,
@@ -27,6 +29,7 @@ export function parseCliJson(
   const claudeDialect = isClaudeStreamJsonDialect({ backend, providerId: providerId ?? "" });
   const observation = createCliUsageObserver({ backend, providerId });
   const accepts = claudeDialect ? createClaudeTaskResultFilter() : undefined;
+  const observeDiagnostic = claudeDialect ? createClaudeDiagnosticTracker() : undefined;
   const unwrapResultText = Boolean(providerId && isClaudeCliProvider(providerId));
   let sessionId: string | undefined;
   let usage: CliUsage | undefined;
@@ -37,6 +40,7 @@ export function parseCliJson(
     if (accepts && (isClaudeSubagentRecord(parsed) || !accepts(parsed))) {
       continue;
     }
+    const diagnostic = observeDiagnostic?.(parsed);
     sessionId = pickCliSessionId(parsed, backend) ?? sessionId;
     const implicitResult =
       (!Object.hasOwn(parsed, "type") ||
@@ -75,9 +79,13 @@ export function parseCliJson(
           (typeof parsed.error === "string"
             ? Boolean(parsed.error.trim())
             : isRecord(parsed.error) && Boolean(readNestedErrorMessage(parsed.error)))));
-    const errorText = shouldClassifyError ? collectExplicitCliErrorText(parsed) : "";
+    const errorText = shouldClassifyError ? collectExplicitCliErrorText(parsed, diagnostic) : "";
     if (errorText) {
       return { text: "", sessionId, usage, diagnosticUsage, errorText };
+    }
+    if (claudeDialect && isClaudeAssistantDiagnostic(parsed)) {
+      sawStructuredOutput = true;
+      continue;
     }
     const nextText =
       collectCliText(parsed.message) ||

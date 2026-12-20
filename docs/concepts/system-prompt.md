@@ -276,6 +276,8 @@ Copies populate only at container creation/recreation. Same-build source edits r
 
 Paths are sandbox-visible, including docs/source already mounted. SSH, OpenShell and Crabbox do not get automatic copies. Without readable local docs or a web tool, the prompt marks recalled behavior as unverified.
 
+The same public-URL fallback applies to unsandboxed `tools.fs.workspaceOnly` runs without `exec`: local references outside the effective read root (the session or participation root when bound, otherwise the working directory) fall back instead of naming paths the `read` tool would refuse, and filesystem access is not widened for documentation.
+
 The prompt frames docs as the authority for OpenClaw self-knowledge before the model understands how OpenClaw works (memory/daily notes, sessions, tools, Gateway, config, commands, project context), and tells the model to treat `AGENTS.md`, project context, workspace/profile/memory notes, and `memory_search` as instruction context or user memory rather than OpenClaw design/implementation knowledge. If docs are silent or stale, the model should say so and inspect source. It also tells the model to run `openclaw status` itself when possible, asking the user only when it lacks access.
 
 For configuration specifically, it points agents to the `gateway` tool action `config.schema.lookup` for exact field-level docs and constraints, then to `docs/gateway/configuration.md` and `docs/gateway/configuration-reference.md` for broader guidance.

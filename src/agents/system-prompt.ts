@@ -19,6 +19,8 @@ import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
 import { LruCache } from "../infra/lru-cache.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
@@ -103,6 +105,7 @@ import {
   buildWatchedSessionsPromptLines,
   type PreparedWatchedSessionsPrompt,
 } from "./watched-sessions-prompt.js";
+import { resolveHostWorkspaceRoot } from "./workspace-write-scope.js";
 
 type PromptLine = string | false | undefined | PromptLine[];
 
@@ -205,6 +208,8 @@ export type AgentSystemPromptParams = {
   messageTool?: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   sandboxInfo?: EmbeddedSandboxInfo;
   fsWorkspaceOnly?: boolean;
+  fsReadRoot?: string;
+  fsStrictWorkspaceRoot?: boolean;
   sessionProjectGuidance?: string;
   reactionGuidance?: {
     level: "minimal" | "extensive";
@@ -408,15 +413,44 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       : []),
     ...buildWorkspaceMemoryPromptSection(memoryParams),
   ];
+  const reachableReferencePath = (referencePath?: string) => {
+    const trimmed = referencePath?.trim();
+    if (!trimmed || sandboxedRuntime || params.fsWorkspaceOnly !== true || hasExec) {
+      return referencePath;
+    }
+    const readRoot = params.fsReadRoot?.trim() || runtimeCwd;
+    const canonicalReference = resolveIdentityPathViaExistingAncestorSync(trimmed);
+    if (
+      isPathInside(resolveIdentityPathViaExistingAncestorSync(readRoot), canonicalReference)
+    ) {
+      return referencePath;
+    }
+    if (params.fsStrictWorkspaceRoot) {
+      return undefined;
+    }
+    try {
+      const selectedRoot = resolveHostWorkspaceRoot(readRoot, trimmed);
+      return isPathInside(
+        resolveIdentityPathViaExistingAncestorSync(selectedRoot),
+        canonicalReference,
+      )
+        ? referencePath
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const docsPath = reachableReferencePath(params.docsPath);
+  const sourcePath = reachableReferencePath(params.sourcePath);
   const docsSection = isMinimal
     ? []
     : buildDocumentationSection({
-        docsPath: params.docsPath,
-        sourcePath: params.sourcePath,
+        docsPath,
+        sourcePath,
         readToolName:
           visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,
-        sandboxed: sandboxedRuntime,
+        localDocsUnavailable: sandboxedRuntime || (Boolean(params.docsPath?.trim()) && !docsPath),
       });
   const workspaceNotes = normalizeStringEntries(params.workspaceNotes);
 

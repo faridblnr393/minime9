@@ -440,6 +440,9 @@ export function createSessionsSpawnTool(
         const attachments = Array.isArray(params.attachments)
           ? (params.attachments as SpawnSubagentParams["attachments"])
           : undefined;
+        const attachmentRefs = Array.isArray(params.attachmentRefs)
+          ? (params.attachmentRefs as SpawnSubagentParams["attachmentRefs"])
+          : undefined;
         const parentExecutionIdentityToken = getGatewayToolCallerIdentity()?.executionIdentityToken;
         const spawnParams = {
           task,
@@ -489,13 +492,18 @@ export function createSessionsSpawnTool(
           inheritedToolPolicySource: opts?.inheritedToolPolicySource,
           workspaceDir: opts?.workspaceDir,
           sessionPermissionPolicy: opts?.sessionPermissionPolicy,
+          resolveAttachmentReference: opts?.resolveAttachmentReference,
         });
 
         if (runtime === "acp") {
           const { spawnAcpDirect } = await loadAcpSpawnModule();
-          const acpAttachments = resolveAcpSessionsSpawnImageAttachments({
+          const acpAttachments = await resolveAcpSessionsSpawnImageAttachments({
             config: opts?.config ?? getRuntimeConfig(),
             attachments,
+            attachmentRefs,
+            resolveAttachmentReference: opts?.resolveAttachmentReference,
+            requesterSessionKey: opts?.agentSessionKey,
+            targetAgentId: requestedAgentId,
           });
           if (acpAttachments?.status === "forbidden" || acpAttachments?.status === "error") {
             return spawnResult({
@@ -560,6 +568,7 @@ export function createSessionsSpawnTool(
             ...(params.blind === true ? { blind: true } : {}),
             completionTarget,
             attachments,
+            attachmentRefs,
             attachMountPath:
               params.attachAs && typeof params.attachAs === "object"
                 ? readToolStringParam(params.attachAs as Record<string, unknown>, "mountPath")

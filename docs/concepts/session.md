@@ -133,7 +133,9 @@ Interactive chat sessions without an explicit name generate a topic title in the
 background when the Gateway dispatches their message. Naming starts alongside
 worktree and reply preparation; it does not wait for the agent’s first progress
 event and does not block the turn. The name appears when the title model finishes.
-If the title request fails while overlapping a turn, it retries once after that
+An opening of only links, or under four words, is named after the first turn
+from the message and the start of its last visible reply, or keeps its preview.
+If a title request fails while overlapping a turn, it retries once after that
 turn settles. Explicit names and manual renames are preserved.
 
 ## DM isolation

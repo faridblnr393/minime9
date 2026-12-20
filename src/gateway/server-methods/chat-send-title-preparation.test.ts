@@ -1,6 +1,7 @@
 import { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import {
@@ -8,6 +9,7 @@ import {
   loadSessionEntry,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
@@ -17,9 +19,12 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { generateWorktreeSessionTitle } from "../dashboard-session-title.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { sessionTitleRequests } from "../session-title-state.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
+import type { DeliveredChatSendReply } from "./chat-send-command-replies.js";
+import { createReplyDispatch } from "./chat-send-reply-dispatch.test-support.js";
 import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import { sessionCompactHandlers } from "./sessions-compact.js";
 
@@ -56,6 +61,17 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
     updatedAt: 1,
     ...(options.titleSource ? { pendingWorktree: { titleSource: options.titleSource } } : {}),
   });
+  const waiting = createDeferredCore();
+  const dispose = sessionChanges.subscribe((change) => {
+    if (
+      "sessionKey" in change &&
+      change.sessionKey === scope.sessionKey &&
+      sessionTitleRequests.get(scope) &&
+      !sessionTitleRequests.isPending(scope)
+    ) {
+      waiting.resolve();
+    }
+  });
   const started = createDeferredCore();
   const generation = createDeferredCore<string>();
   generate.mockReset().mockImplementation(async () => {
@@ -64,18 +80,47 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
   });
   const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
   let title: Promise<boolean> | undefined;
+  let inputAnchor: TranscriptEntryAnchor | undefined;
   return {
+    cfg,
     scope,
     context,
+    waiting: () => {
+      sessionTitleRequests.holdCreation(scope);
+      return waiting.promise;
+    },
+    dispose,
+    reply: async (
+      text = "The release needs a staged rollout with monitoring.",
+      isError = false,
+    ) => {
+      const dispatch = createReplyDispatch("title-reply");
+      const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+      dispatcher.sendToolResult({ text: "Private tool output" });
+      dispatcher.sendBlockReply({ text: "Private reasoning", isReasoning: true });
+      dispatcher.sendFinalReply({ text, isError });
+      const hidden = { text: "Hidden reply", display: false };
+      dispatcher.sendFinalReply(hidden);
+      await dispatcher.waitForIdle();
+      dispatcher.markComplete();
+      return dispatch.deliveredReplies;
+    },
     append: async (...contents: string[]) => {
       for (const content of contents) {
-        await appendTranscriptMessage(scope, {
-          cwd: state.workspaceDir,
-          message: { role: "user", content, timestamp: 1 },
-        });
+        inputAnchor = (
+          await appendTranscriptMessage(scope, {
+            cwd: state.workspaceDir,
+            message: { role: "user", content, timestamp: 1 },
+          })
+        )?.anchor;
       }
+      return inputAnchor;
     },
-    start: async (rawMessage: string, released?: Promise<void>, failOnWarn = false) => {
+    start: async (
+      rawMessage: string,
+      released?: Promise<readonly DeliveredChatSendReply[] | void>,
+      failOnWarn = false,
+    ) => {
       const failed = createDeferredCore<never>();
       if (failOnWarn) {
         context.logGateway.warn = (message) => failed.reject(new Error(message));
@@ -89,10 +134,15 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
           request: { rawMessage, normalizedAttachments: [] },
         },
         released,
+        inputAnchor,
       );
       await Promise.race([started.promise, failed.promise]);
       title = sessionTitleRequests.get(scope);
       expect(title).toBeDefined();
+    },
+    fail: async () => {
+      generation.reject(new Error("utility unavailable"));
+      await title;
     },
     finish: async (label = "Original release plan", ignoreFailure = false) => {
       if (ignoreFailure) {
@@ -113,6 +163,7 @@ async function withTitle(
       await run(fixture);
     } finally {
       await fixture.finish();
+      fixture.dispose();
     }
   });
 }
@@ -239,6 +290,153 @@ it("compacts after the reply releases its admission while its title is still gen
         await finish("First question");
       }
       expect(loadSessionEntry(scope)?.displayName).toBe("First question");
+    },
+  );
+});
+
+it.each([
+  { message: "Plan the release", deferred: true },
+  { message: "Plan the next release", deferred: false },
+  { message: `https://example.test/${"release".repeat(50)}`, deferred: true },
+  {
+    message: "[Release](https://example.test/release) <https://example.test/docs>",
+    deferred: true,
+  },
+  { message: "Review https://example.test/release", deferred: false },
+  { message: "请总结这篇论文", deferred: false },
+])("names $message at the opening turn's expected boundary", async ({ message, deferred }) => {
+  await withTitle({}, async ({ scope, waiting, append, reply, start, finish }) => {
+    await append(message);
+    const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+    const ready = deferred ? waiting() : undefined;
+    const started = start(message, turn.promise);
+    try {
+      if (deferred) {
+        await ready;
+        expect(generate).not.toHaveBeenCalled();
+        const replies = await reply();
+        expect(generate).not.toHaveBeenCalled();
+        turn.resolve(replies);
+      }
+      await started;
+      expect(generate).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          userMessage: deferred
+            ? `User: ${message}\nAssistant: The release needs a staged rollout with monitoring.`
+            : message,
+        }),
+      );
+      await finish("Release rollout planning");
+      expect(loadSessionEntry(scope)?.displayName).toBe("Release rollout planning");
+    } finally {
+      turn.resolve();
+      await started;
+    }
+  });
+});
+
+it("keeps a thin opening untitled when the turn only delivers an error", async () => {
+  await withTitle({}, async ({ scope, waiting, append, reply, start }) => {
+    await append("Review this");
+    const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+    const ready = waiting();
+    void start("Review this", turn.promise);
+    await ready;
+    const title = sessionTitleRequests.get(scope);
+    turn.resolve(await reply("Agent failed before reply generation.", true));
+    await expect(title).resolves.toBe(false);
+    expect(generate).not.toHaveBeenCalled();
+    expect(loadSessionEntry(scope)).toMatchObject({ titleFallbackReady: true });
+    expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
+  });
+});
+
+it("retries an identical later short input immediately and again after its turn", async () => {
+  await withTitle({}, async ({ cfg, scope, context, waiting, append, reply, start, fail }) => {
+    await append("Review this");
+    const opening = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+    const ready = waiting();
+    const first = start("Review this", opening.promise);
+    await ready;
+    expect(generate).not.toHaveBeenCalled();
+    opening.resolve(await reply());
+    await first;
+    await fail();
+    expect(loadSessionEntry(scope)?.titleFallbackReady).toBe(true);
+    expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
+
+    const inputAnchor = await append("Review this");
+    generate
+      .mockImplementationOnce(async () => {
+        throw new Error("utility still unavailable");
+      })
+      .mockResolvedValueOnce("Release review");
+    const later = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+    scheduleChatDashboardSessionTitle(
+      {
+        ...scope,
+        admittedSessionId: scope.sessionId,
+        cfg,
+        context,
+        request: { rawMessage: "Review this", normalizedAttachments: [] },
+      },
+      later.promise,
+      inputAnchor,
+    );
+    try {
+      await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(2));
+      expect(generate.mock.calls[1]?.[0].userMessage).toBe("Review this");
+    } finally {
+      later.resolve();
+      await sessionTitleRequests.get(scope);
+    }
+    expect(generate).toHaveBeenCalledTimes(3);
+    expect(generate.mock.calls[2]?.[0].userMessage).toBe("Review this");
+    expect(loadSessionEntry(scope)?.displayName).toBe("Release review");
+  });
+});
+
+it("keeps a deferred worktree title bounded and preserves a manual rename during inference", async () => {
+  const source = `Review this\nDeployment notes: ${"staged rollout ".repeat(100)}`;
+  const replyText = `Use staged deployment with monitoring. ${"More details. ".repeat(3_000)}`;
+  await withTitle(
+    { titleSource: source },
+    async ({ cfg, scope, waiting, append, reply, start, finish }) => {
+      await append("Review this");
+      const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+      const ready = waiting();
+      const started = start("Review this", turn.promise);
+      try {
+        await ready;
+        await expect(
+          generateWorktreeSessionTitle({
+            ...scope,
+            cfg,
+            currentUserMessage: "Review this",
+            userMessage: source,
+            onError: (error) => {
+              throw error;
+            },
+          }),
+        ).resolves.toBeUndefined();
+        expect(generate).not.toHaveBeenCalled();
+        turn.resolve(await reply(replyText));
+        await started;
+        expect(generate).toHaveBeenCalledOnce();
+        expect(generate.mock.calls[0]?.[0].userMessage).toBe(
+          `User: ${source.slice(0, 500)}\nAssistant: ${replyText}`.slice(0, 1_000),
+        );
+        await replaceSessionEntry(scope, {
+          ...loadSessionEntry(scope)!,
+          label: "My release review",
+        });
+        await finish("Generated release review");
+        expect(loadSessionEntry(scope)?.label).toBe("My release review");
+        expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
+      } finally {
+        turn.resolve();
+        await started;
+      }
     },
   );
 });

@@ -350,7 +350,16 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     policy: { configGuard: "skip", networkProxy: "bypass" },
   },
   { commandPath: ["backup"], policy: { configGuard: "skip", networkProxy: "bypass" } },
-  { commandPath: ["chat"], policy: { networkProxy: "default" } },
+  {
+    commandPath: ["chat"],
+    policy: {
+      configGuard: "validate",
+      hideBanner: true,
+      ensureCliPath: false,
+      networkProxy: "default",
+    },
+    route: { id: "tui" },
+  },
   { commandPath: ["config"], policy: { networkProxy: "bypass" } },
   { commandPath: ["cron"], policy: { configGuard: "skip", networkProxy: "bypass" } },
   { commandPath: ["dashboard"], policy: { networkProxy: "bypass" } },
@@ -495,10 +504,25 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   { commandPath: ["security"], policy: { networkProxy: "bypass" } },
   { commandPath: ["system"], policy: { networkProxy: "bypass" } },
   { commandPath: ["resume"], policy: { networkProxy: "bypass" } },
-  { commandPath: ["terminal"], policy: { networkProxy: "default" } },
+  {
+    commandPath: ["terminal"],
+    policy: {
+      configGuard: "validate",
+      hideBanner: true,
+      ensureCliPath: false,
+      networkProxy: "default",
+    },
+    route: { id: "tui" },
+  },
   {
     commandPath: ["tui"],
-    policy: { networkProxy: ({ argv }) => (hasFlag(argv, "--local") ? "default" : "bypass") },
+    policy: {
+      configGuard: "validate",
+      hideBanner: true,
+      ensureCliPath: false,
+      networkProxy: ({ argv }) => (hasFlag(argv, "--local") ? "default" : "bypass"),
+    },
+    route: { id: "tui" },
   },
   { commandPath: ["uninstall"], policy: { networkProxy: "bypass" } },
   ...["migrate", "restore", "finish", "publish-app"].map((action): CliCommandCatalogEntry => ({

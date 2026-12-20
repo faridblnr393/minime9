@@ -13,15 +13,21 @@ export function createTuiLastSessionRestore(params: {
 }) {
   const { state } = params;
   let applied = params.explicitSession;
+  let superseded = false;
   let lookupFailed = false;
   let missingAfterRetry = false;
+  let restoredDifferentSession = false;
   let provisionalSessionKey: string | null = null;
   let remembered: { scopeKey: string; key: string | null } | undefined;
   const resolveCandidate = async () => {
     const agentId = state.currentAgentId;
     const scopeKey = params.buildScopeKey();
     if (remembered?.scopeKey !== scopeKey) {
-      remembered = { scopeKey, key: await readTuiLastSessionKey({ scopeKey }) };
+      const key = await readTuiLastSessionKey({ scopeKey });
+      if (superseded) {
+        return null;
+      }
+      remembered = { scopeKey, key };
     }
     if (!remembered.key) {
       return null;
@@ -42,19 +48,42 @@ export function createTuiLastSessionRestore(params: {
     get provisionalSessionKey() {
       return provisionalSessionKey;
     },
+    get restoredDifferentSession() {
+      return restoredDifferentSession;
+    },
+    get hasRememberedCandidate() {
+      return !superseded && (provisionalSessionKey !== null || Boolean(remembered?.key));
+    },
     async preview(): Promise<void> {
       if (applied) {
         return;
       }
+      const { currentAgentId, currentSessionKey, sessionGeneration } = state;
       try {
-        provisionalSessionKey = await resolveCandidate();
+        const candidate = await resolveCandidate();
+        if (
+          applied ||
+          superseded ||
+          currentAgentId !== state.currentAgentId ||
+          currentSessionKey !== state.currentSessionKey ||
+          sessionGeneration !== state.sessionGeneration
+        ) {
+          provisionalSessionKey = null;
+          if (superseded) {
+            remembered = undefined;
+          }
+          return;
+        }
+        provisionalSessionKey = candidate;
       } catch {
         provisionalSessionKey = null;
       }
     },
     supersede(): void {
       applied = true;
+      superseded = true;
       provisionalSessionKey = null;
+      remembered = undefined;
     },
     async restore(
       connectionGeneration: number,
@@ -113,6 +142,7 @@ export function createTuiLastSessionRestore(params: {
           description.session && description.session.key !== "unknown" ? [description.session] : [],
       });
       if (restored) {
+        restoredDifferentSession = true;
         if (confirmingPreview) {
           state.currentSessionKey = restored;
         } else {

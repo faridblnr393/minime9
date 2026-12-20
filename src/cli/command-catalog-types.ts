@@ -50,6 +50,7 @@ export type CliCommandCatalogEntry = {
       | "models-status"
       | "channels-list"
       | "channels-status"
-      | "plugins-list";
+      | "plugins-list"
+      | "tui";
   };
 };

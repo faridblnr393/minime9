@@ -253,6 +253,10 @@ sudo apt update && sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-good
 To build the `.deb` and AppImage from source, follow
 [Packaging in the Linux app README](https://github.com/openclaw/openclaw/blob/main/apps/linux/README.md#packaging).
 
+For native ARM64 packages, manually run **Linux App** with
+`linux_arch: arm64` and the default JIT runtime. Download the
+`openclaw-linux-companion-arm64` artifact. Manual runs do not publish a release.
+
 ### Raspberry Pi and low-memory desktops
 
 For headless Gateway hosts, see [Raspberry Pi swap setup](/install/raspberry-pi#setup)

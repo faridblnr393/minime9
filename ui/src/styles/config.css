@@ -666,17 +666,17 @@
   min-width: 0;
 }
 
-.settings-theme-import__field .btn {
+.settings-theme-import__field .btn,
+.settings-theme-import__meta .btn {
   flex: none;
+  max-width: calc(100% - 12rem - var(--space-3));
+  gap: 0;
+  white-space: pre;
 }
 
 .settings-theme-import__meta-value {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-.settings-theme-import__meta .btn {
-  flex: none;
 }
 
 .settings-theme-import__message {
@@ -690,6 +690,11 @@
 }
 
 @media (max-width: 640px) {
+  .settings-theme-import__field .btn,
+  .settings-theme-import__meta .btn {
+    max-width: 100%;
+  }
+
   .settings-theme-import__head,
   .settings-theme-import__meta,
   .settings-theme-import__field {

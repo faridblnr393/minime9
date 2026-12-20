@@ -251,6 +251,7 @@ export async function executePreparedReplyRun(
     ? {
         cfg,
         channel: noticeChannel,
+        messageLocale: ctx.MessageLocale,
         askGatewayOwnerOnAuth:
           !sourceCanRecoverHere &&
           (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
@@ -396,6 +397,7 @@ export async function executePreparedReplyRun(
     userTurnTranscriptText !== undefined || userTurnMediaForPersistence.length > 0
       ? {
           text: userTurnTranscriptText,
+          messageLocale: ctx.MessageLocale,
           senderIsOwner: command.senderIsOwner,
           requesterOrigin,
           ...(inputIdempotencyKey ? { idempotencyKey: inputIdempotencyKey } : {}),
@@ -579,6 +581,7 @@ export async function executePreparedReplyRun(
       messageProvider,
       mediaNormalizationOwner: opts?.mediaNormalizationOwner,
       clientCaps: ctx.GatewayClientCaps,
+      messageLocale: ctx.MessageLocale,
       ...resolveTurnPersonalProfiles(
         sessionKey,
         preparedSessionState.sessionEntry,

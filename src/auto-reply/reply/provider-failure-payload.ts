@@ -3,6 +3,7 @@ import { resolveControlUiLinkLocation } from "../../config/control-ui-link-base.
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isBlockedHostnameOrIp } from "../../infra/net/ssrf.js";
 import { findControlUiSetting } from "../../shared/control-ui-settings/index.js";
+import { resolveMessageLocale, type MessageLocale } from "../../shared/message-locale.js";
 import {
   renderProviderFailureChannelText,
   resolveProviderFailureNotice,
@@ -28,7 +29,11 @@ export type ProviderNoticeOptions = NonNullable<
   preview?: true;
 };
 
-function resolveFallbackSetting(cfg: OpenClawConfig, agentId: string | undefined) {
+function resolveFallbackSetting(
+  cfg: OpenClawConfig,
+  agentId: string | undefined,
+  messageLocale: MessageLocale,
+) {
   if (cfg.gateway?.controlUi?.enabled === false) {
     return undefined;
   }
@@ -55,7 +60,11 @@ function resolveFallbackSetting(cfg: OpenClawConfig, agentId: string | undefined
       url = external.href;
     }
   }
-  return { label: "set up a fallback model", place, url };
+  return {
+    label: messageLocale === "de" ? "richte ein Ersatzmodell ein" : "set up a fallback model",
+    place,
+    url,
+  };
 }
 
 export function prepareProviderFailurePayload(
@@ -66,6 +75,7 @@ export function prepareProviderFailurePayload(
     return payload;
   }
   const { cfg, preview } = options ?? {};
+  const messageLocale = resolveMessageLocale(options?.messageLocale, cfg?.messages?.locale);
   const channel = normalizeMessageChannel(options?.channel);
   const linkStyle =
     options?.linkStyle ??
@@ -73,13 +83,14 @@ export function prepareProviderFailurePayload(
   const reason = payload.failure.failoverReason;
   const notice = resolveProviderFailureNotice(payload.failure, {
     ...(!preview ? options : undefined),
+    messageLocale,
     locale: options?.locale ?? cfg?.ui?.prefs?.locale,
     timeZone: options?.timeZone ?? cfg?.agents?.defaults?.userTimezone,
     setting: preview
       ? undefined
       : (options?.setting ??
         ((reason === "rate_limit" || reason === "billing") && cfg && options?.fallbackSetting
-          ? resolveFallbackSetting(cfg, options.fallbackSetting.agentId)
+          ? resolveFallbackSetting(cfg, options.fallbackSetting.agentId, messageLocale)
           : undefined)),
     names:
       options?.names ??
@@ -96,10 +107,14 @@ export function prepareProviderFailurePayload(
         ? {
             ...notice,
             sentence:
-              notice.sentence + " Ask the Gateway owner to check the model provider connection.",
+              notice.sentence +
+              (messageLocale === "de"
+                ? " Bitte den Gateway-Betreiber, die Verbindung zum Modellanbieter zu prüfen."
+                : " Ask the Gateway owner to check the model provider connection."),
           }
         : notice,
       preview ? "address" : linkStyle,
+      messageLocale,
     ),
   });
   return preview ? prepared : setReplyPayloadMetadata(prepared, { providerNoticeRendered: true });

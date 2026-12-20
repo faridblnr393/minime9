@@ -474,6 +474,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
   automation?.assertCurrent();
   return {
     ...embeddedContext,
+    messageLocale: params.run.messageLocale,
     providerReviewAcknowledgment: params.run.providerReviewAcknowledgment,
     blindPrompt: params.run.blindPrompt,
     agentDir: params.run.agentDir,

@@ -8,8 +8,10 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import {
   formatProviderCyberPolicyText,
+  isProviderRefusalNoticeText,
   withToolSideEffectsNotice,
 } from "../../../shared/assistant-error-format.js";
+import type { MessageLocale } from "../../../shared/message-locale.js";
 import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
@@ -21,8 +23,8 @@ import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
+import { renderAuthProfileFailoverCopy } from "../../failover/auth-user-copy.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
-import { renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
 import { buildProviderAuthRecoveryHint } from "../../provider-auth-recovery-hint.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
@@ -55,7 +57,12 @@ type RunLivenessAttempt = Pick<
 type TerminalFailureContext = {
   assistantProfileFailureReason?: AuthProfileFailureReason | null;
   provider: string;
-  runParams: Pick<Parameters<typeof buildProviderAuthRecoveryHint>[0], "config" | "workspaceDir">;
+  runParams: Pick<
+    Parameters<typeof buildProviderAuthRecoveryHint>[0],
+    "config" | "workspaceDir"
+  > & {
+    messageLocale?: MessageLocale;
+  };
   prepared: { payloadsForVisibleCompletion: EmbeddedAgentRunResult["payloads"] };
 };
 
@@ -179,12 +186,15 @@ export function resolveIncompleteTurnPayloadText(params: {
       return cyberPolicy;
     }
   }
+  const locale =
+    params.terminalFailure?.runParams.messageLocale ??
+    params.terminalFailure?.runParams.config?.messages?.locale;
   if (
     !promptError &&
     assistant?.stopReason === "error" &&
     assistant.errorCode === "incomplete_tool_call"
   ) {
-    return formatUserFacingAssistantErrorText(assistant);
+    return formatUserFacingAssistantErrorText(assistant, { locale });
   }
   const preflightFailureText = renderAgentHarnessPreflightUserMessage(promptError);
   const failureFacts =
@@ -193,6 +203,7 @@ export function resolveIncompleteTurnPayloadText(params: {
           promptError,
           formatErrorMessage(promptError),
           params.terminalFailure?.runParams.config,
+          locale,
         )
       : undefined;
   const promptFailureText =
@@ -201,17 +212,17 @@ export function resolveIncompleteTurnPayloadText(params: {
     (failureFacts
       ? (failureFacts.requestFailureText ??
         failureFacts.providerRequestError?.userMessage ??
-        renderAssistantRequestFailureCopy({
-          reason: failureFacts.reason,
-          status: failureFacts.status,
-          code: failureFacts.code,
-        }))
+        renderAssistantRequestFailureCopy(
+          { reason: failureFacts.reason, status: failureFacts.status, code: failureFacts.code },
+          locale,
+        ))
       : undefined);
   const assistantFailureText =
     assistant &&
     (isProviderRefusalAssistantError(assistant) || (!promptError && reasoningDisabledFailure))
       ? formatUserFacingAssistantErrorText(assistant, {
           cfg: params.terminalFailure?.runParams.config,
+          locale,
         })
       : undefined;
   const suppressedReasoningText =
@@ -229,6 +240,14 @@ export function resolveIncompleteTurnPayloadText(params: {
       assistantFailureText ??
       promptFailureText ??
       suppressedReasoningText;
+    if (
+      failureText &&
+      locale === "de" &&
+      failureFacts &&
+      !isProviderRefusalNoticeText(failureText)
+    ) {
+      return `${failureText}\n\nEinige Aktionen könnten bereits ausgeführt worden sein. Prüfe das Ergebnis, bevor du es erneut versuchst.`;
+    }
     return failureText
       ? withToolSideEffectsNotice(failureText)
       : MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
@@ -246,10 +265,12 @@ export function resolveIncompleteTurnPayloadText(params: {
   const reason = authFailure?.assistantProfileFailureReason;
   if (authFailure && (reason === "auth" || reason === "auth_permanent")) {
     return renderAuthProfileFailoverCopy({
+      locale,
       reason,
       provider: authFailure.provider,
       allInCooldown: false,
       recoveryHint: buildProviderAuthRecoveryHint({
+        locale,
         provider: authFailure.provider,
         config: authFailure.runParams.config,
         workspaceDir: authFailure.runParams.workspaceDir,

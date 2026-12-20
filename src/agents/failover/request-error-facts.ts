@@ -5,6 +5,7 @@ import {
   extractErrorHttpStatus,
   formatTransportErrorCopy,
 } from "../../shared/assistant-error-format.js";
+import { resolveMessageLocale } from "../../shared/message-locale.js";
 import { classifyProviderRuntimeFailureKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
 import { describeFailoverError, isFailoverError } from "../failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
@@ -23,7 +24,9 @@ export function resolveReplyFailoverFacts(
   error: unknown,
   message: string,
   config?: OpenClawConfig,
+  requestedLocale?: string,
 ) {
+  const locale = requestedLocale ?? config?.messages?.locale;
   const failover = isFailoverError(error) ? error : undefined;
   const requested = failover?.requested;
   const route = requested
@@ -60,7 +63,7 @@ export function resolveReplyFailoverFacts(
     described.reason ?? classifyFailoverReason(rawError, { provider: described.provider });
   const transportCopy =
     reason === "timeout" && (status === undefined || status === 408)
-      ? formatTransportErrorCopy([rawError, described.code].filter(Boolean).join(" "))
+      ? formatTransportErrorCopy([rawError, described.code].filter(Boolean).join(" "), locale)
       : undefined;
   const classification = reason ? ({ kind: "reason", reason } as const) : null;
   const storageCopy = renderAssistantRequestFailureCopy({
@@ -114,7 +117,8 @@ export function resolveReplyFailoverFacts(
             ...described,
             rateLimitResetAt,
             overloaded: reason === "overloaded",
-            locale: config?.ui?.prefs?.locale,
+            locale,
+            formatLocale: config?.ui?.prefs?.locale,
             timeZone: config?.agents?.defaults?.userTimezone,
           })
         : undefined) ??
@@ -123,11 +127,15 @@ export function resolveReplyFailoverFacts(
         ? renderAssistantFormatFailureCopy(
             { errorMessage: rawError, errorCode: described.code },
             reason,
+            { locale },
           )
         : transportCopy
-          ? `⚠️ ${transportCopy} Check the conversation for any completed work before trying again.`
+          ? resolveMessageLocale(locale) === "de"
+            ? `⚠️ ${transportCopy} Prüfe das Gespräch vor einem weiteren Versuch auf bereits erledigte Arbeit.`
+            : `⚠️ ${transportCopy} Check the conversation for any completed work before trying again.`
           : undefined),
     providerRequestError: resolveProviderRequestFailureCopy({
+      locale,
       classification,
       facet: classifyProviderRequestFacets({
         status,

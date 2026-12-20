@@ -24,10 +24,12 @@ import {
 } from "../../agents/failover-error.js";
 import {
   renderAssistantRequestFailureCopy,
+  renderControlUiAgentFailureCopy,
   renderRuntimeCoordinationFailureCopy,
   renderSandboxMountTimeoutCopy,
   renderSharedProviderFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
+import { renderAuthProfileFailoverCopy } from "../../agents/failover/auth-user-copy.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import {
   ContextPreparationTimeoutError,
@@ -36,18 +38,16 @@ import {
 import { resolveExecutionApprovalFailureMessage } from "../../agents/failover/message-patterns.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import {
-  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
-  renderAuthProfileFailoverCopy,
   renderBillingReplyCopy,
   renderCliTimeoutReplyCopy,
   renderCodexAppServerFailureCopy,
-  renderControlUiAgentFailureCopy,
   renderFailoverCodeUserCopy,
   renderMissingApiKeyReplyCopy,
   renderRateLimitOrOverloadedCopy,
   renderRateLimitReplyCopy,
   type ReplyFallbackAttempt,
 } from "../../agents/failover/user-copy.js";
+import { messageCopy } from "../../agents/failover/user-message-catalog.js";
 import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
@@ -74,6 +74,7 @@ import {
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
+import { resolveMessageLocale } from "../../shared/message-locale.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
@@ -105,6 +106,7 @@ export function resolveReplyFailureSummary(params: {
   facts: ReplyFailoverFacts;
   attempts?: readonly ReplyFallbackAttempt[];
   config?: OpenClawConfig;
+  locale?: string;
 }): { kind: "billing" | "rate_limit" | "overloaded"; text: string } | undefined {
   const attempts = params.attempts;
   let kind = params.facts.reason;
@@ -132,6 +134,7 @@ export function resolveReplyFailureSummary(params: {
       ? facts.requestFailureText
       : kind === "billing"
         ? renderBillingReplyCopy({
+            locale: params.locale,
             attempts,
             provider: facts.provider,
             model: facts.model,
@@ -139,9 +142,14 @@ export function resolveReplyFailureSummary(params: {
             rawError: failoverError?.rawError ?? params.message,
           })
         : kind === "overloaded"
-          ? (code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE && renderFailoverCodeUserCopy(code)) ||
+          ? (code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+              renderFailoverCodeUserCopy(code, facts.reason, params.locale)) ||
             facts.requestFailureText ||
-            renderRateLimitOrOverloadedCopy({ reason: kind, raw: params.message })
+            renderRateLimitOrOverloadedCopy({
+              reason: kind,
+              raw: params.message,
+              locale: params.locale,
+            })
           : renderRateLimitReplyCopy({
               message: params.message,
               reason: facts.reason,
@@ -152,7 +160,8 @@ export function resolveReplyFailureSummary(params: {
               cooldownExpiry: failoverError?.soonestCooldownExpiry,
               rateLimitResetAt: facts.rateLimitResetAt,
               model: facts.model,
-              locale: params.config?.ui?.prefs?.locale,
+              locale: params.locale ?? params.config?.messages?.locale,
+              formatLocale: params.config?.ui?.prefs?.locale,
               timeZone: params.config?.agents?.defaults?.userTimezone,
               sanitizeText: (rawText) => sanitizeUserFacingText(rawText, { errorContext: true }),
             });
@@ -211,19 +220,26 @@ export function buildPreflightCompactionFailureText(
   return `${summary}${reasonSuffix} Try again, use /compact, or use /new to start a fresh session.`;
 }
 
-export function buildAuthProfileFailoverFailureText(error: unknown): string | null {
+export function buildAuthProfileFailoverFailureText(
+  error: unknown,
+  locale?: string,
+): string | null {
   if (!isFailoverError(error) || !error.provider || !error.authProfileFailure) {
     return null;
   }
   return renderAuthProfileFailoverCopy({
+    locale,
     reason: error.reason,
     provider: error.provider,
     allInCooldown: error.authProfileFailure.allInCooldown,
-    recoveryHint: "Open Models in the OpenClaw app to sign in again or choose another login.",
+    recoveryHint:
+      resolveMessageLocale(locale) === "de"
+        ? "Öffne in der OpenClaw-App „Modelle“, um dich erneut anzumelden oder eine andere Anmeldung auszuwählen."
+        : "Open Models in the OpenClaw app to sign in again or choose another login.",
   });
 }
 
-function formatVerboseExternalRunFailureText(message: string): string {
+function formatVerboseExternalRunFailureText(message: string, locale?: string): string {
   const sanitized = message
     .trim()
     .replace(/^⚠️\s*/u, "")
@@ -232,6 +248,11 @@ function formatVerboseExternalRunFailureText(message: string): string {
     sanitized.length > EXTERNAL_RUN_FAILURE_DETAIL_MAX_CHARS
       ? `${truncateUtf16Safe(sanitized, EXTERNAL_RUN_FAILURE_DETAIL_MAX_CHARS - 1).trimEnd()}…`
       : sanitized || undefined;
+  if (resolveMessageLocale(locale) === "de") {
+    const summary =
+      "⚠️ OpenClaw konnte diese Antwort nicht abschließen. Prüfe den Gesprächsverlauf, bevor du es erneut versuchst.";
+    return detail ? `${summary}\n\nFehlerdetails: ${detail}` : summary;
+  }
   const summary =
     "⚠️ OpenClaw couldn’t finish this reply. Check the conversation before trying again.";
   return detail ? `${summary}\n\nError details: ${detail}` : summary;
@@ -246,6 +267,7 @@ export function buildExternalRunFailureReply(
     failoverFacts?: ReplyFailoverFacts;
     failureSummary?: ReturnType<typeof resolveReplyFailureSummary>;
     shouldSurfaceToControlUi?: boolean;
+    locale?: string;
   },
 ): ExternalRunFailureReply {
   const message = typeof input === "string" ? input : input.message;
@@ -255,9 +277,12 @@ export function buildExternalRunFailureReply(
       reason: describeFailoverError(error.cause).reason,
       owner: false,
       checkWork: true,
+      locale: options?.locale,
     });
     const explanation =
-      "The backup couldn't continue from the saved conversation. Restarting could repeat completed actions.";
+      resolveMessageLocale(options?.locale) === "de"
+        ? "Das Ersatzmodell konnte das gespeicherte Gespräch nicht fortsetzen. Beim Neustart könnten bereits erledigte Aktionen erneut ausgeführt werden."
+        : "The backup couldn't continue from the saved conversation. Restarting could repeat completed actions.";
     return { text: cause ? `${cause} ${explanation}` : explanation, isGenericRunnerFailure: false };
   }
   const normalizedMessage = collapseRepeatedFailureDetail(message);
@@ -281,18 +306,18 @@ export function buildExternalRunFailureReply(
     const recovery = buildProviderLoginRecovery({
       provider: isProviderAuthError(error) ? error.provider : describeFailoverError(error).provider,
       providerAuthFailure,
+      locale: options?.locale,
     });
-    const next = recovery
-      ? recovery.hint
-      : {
-          wait: "Please try again in a few minutes.",
-          admin: "Ask your administrator to allow this account.",
-          other: "Open Models in the OpenClaw app to check the connection.",
-        }[
-          providerAuthFailure.recovery === "wait" || providerAuthFailure.recovery === "admin"
-            ? providerAuthFailure.recovery
-            : "other"
-        ];
+    const next =
+      recovery?.hint ??
+      messageCopy(
+        options?.locale,
+        providerAuthFailure.recovery === "wait"
+          ? "SIGN_IN_TRY_AGAIN"
+          : providerAuthFailure.recovery === "admin"
+            ? "SIGN_IN_ASK_ADMIN"
+            : "SIGN_IN_CHECK_CONNECTION",
+      );
     return {
       text: `⚠️ ${providerAuthFailure.message} ${next}`,
       ...(recovery ? { presentation: recovery.presentation } : {}),
@@ -303,10 +328,10 @@ export function buildExternalRunFailureReply(
     const sanitizedMessage = sanitizeUserFacingText(normalizedMessage, { errorContext: true });
     return {
       text: options?.shouldSurfaceToControlUi
-        ? renderControlUiAgentFailureCopy()
+        ? renderControlUiAgentFailureCopy(options?.locale)
         : options?.includeDetails
-          ? formatVerboseExternalRunFailureText(sanitizedMessage)
-          : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+          ? formatVerboseExternalRunFailureText(sanitizedMessage, options?.locale)
+          : messageCopy(options?.locale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT"),
       isGenericRunnerFailure: true,
     };
   };
@@ -353,10 +378,15 @@ export function buildExternalRunFailureReply(
   }
   const failoverFacts =
     options?.failoverFacts ??
-    resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
+    resolveReplyFailoverFacts(
+      error ?? normalizedMessage,
+      normalizedMessage,
+      undefined,
+      options?.locale,
+    );
   const failoverCodeCopy =
     options?.failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
-      ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason)
+      ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason, options?.locale)
       : undefined;
   if (failoverCodeCopy) {
     return { text: failoverCodeCopy, isGenericRunnerFailure: false };
@@ -371,6 +401,7 @@ export function buildExternalRunFailureReply(
   const oauthRefreshFailure =
     classifyOAuthRefreshFailureError(error) ?? classifyOAuthRefreshFailure(normalizedMessage);
   const providerLoginRecovery = buildProviderLoginRecovery({
+    locale: options?.locale,
     provider: oauthRefreshFailure
       ? (oauthRefreshFailure.provider ?? undefined)
       : failoverFacts.provider,
@@ -386,16 +417,21 @@ export function buildExternalRunFailureReply(
         isGenericRunnerFailure: false,
       };
     }
-    const providerText = oauthRefreshFailure.provider ? ` for ${oauthRefreshFailure.provider}` : "";
+    const german = resolveMessageLocale(options?.locale) === "de";
+    const providerText = oauthRefreshFailure.provider
+      ? `${german ? " bei " : " for "}${oauthRefreshFailure.provider}`
+      : "";
     const loginCommand = buildOAuthRefreshFailureLoginCommand(oauthRefreshFailure.provider, {
       surface: "chat",
     });
     return {
-      text: `⚠️ Model login failed on the gateway${providerText}. Please try again. If this keeps happening, send ${formatInlineCodeSpan(loginCommand)} from a private chat or the OpenClaw app.`,
+      text: german
+        ? `⚠️ Die Modellanmeldung${providerText} ist auf dem Gateway fehlgeschlagen. Versuche es erneut. Wenn das Problem weiterhin besteht, sende ${formatInlineCodeSpan(loginCommand)} in einem privaten Chat oder in der OpenClaw-App.`
+        : `⚠️ Model login failed on the gateway${providerText}. Please try again. If this keeps happening, send ${formatInlineCodeSpan(loginCommand)} from a private chat or the OpenClaw app.`,
       isGenericRunnerFailure: false,
     };
   }
-  const authProfileFailoverFailure = buildAuthProfileFailoverFailureText(error);
+  const authProfileFailoverFailure = buildAuthProfileFailoverFailureText(error, options?.locale);
   if (authProfileFailoverFailure) {
     return {
       text: providerLoginRecovery
@@ -408,12 +444,16 @@ export function buildExternalRunFailureReply(
   const cliTerminalStopError = findCliTerminalStopError(error);
   if (cliTerminalStopError) {
     return {
-      text: renderUserFacingText(cliTerminalStopError.message, { errorContext: true }),
+      text: renderUserFacingText(cliTerminalStopError.message, {
+        errorContext: true,
+        locale: options?.locale,
+      }),
       isGenericRunnerFailure: false,
     };
   }
   const cliTimeoutError = findCliTimeoutError(error);
   const cliBackendTimeoutFailure = renderCliTimeoutReplyCopy({
+    locale: options?.locale,
     message: normalizedMessage,
     cliTimeout: cliTimeoutError?.cliTimeout,
     provider: cliTimeoutError?.provider,
@@ -440,6 +480,7 @@ export function buildExternalRunFailureReply(
         message,
         facts: failoverFacts,
         attempts: readFallbackAttempts(error),
+        locale: options?.locale,
       });
     if (summary) {
       return { text: summary.text, isGenericRunnerFailure: false };
@@ -460,29 +501,38 @@ export function buildExternalRunFailureReply(
   const authError = isProviderAuthError(error) ? error : undefined;
   const missingApiKeyFailure = renderMissingApiKeyReplyCopy(
     authError
-      ? { provider: authError.provider, providerGuidance: authError.providerGuidance }
+      ? {
+          provider: authError.provider,
+          providerGuidance: authError.providerGuidance,
+          locale: options?.locale,
+        }
       : undefined,
   );
   if (missingApiKeyFailure) {
     return { text: missingApiKeyFailure, isGenericRunnerFailure: false };
   }
-  const codexAppServerFailure = renderCodexAppServerFailureCopy(normalizedMessage);
+  const codexAppServerFailure = renderCodexAppServerFailureCopy(normalizedMessage, options?.locale);
   if (codexAppServerFailure) {
     return { text: codexAppServerFailure, isGenericRunnerFailure: false };
   }
   const classifiedFailure =
-    failoverFacts.requestFailureText ?? renderAssistantRequestFailureCopy(failoverFacts);
+    failoverFacts.requestFailureText ??
+    renderAssistantRequestFailureCopy(failoverFacts, options?.locale);
   if (classifiedFailure) {
     return { text: classifiedFailure, isGenericRunnerFailure: false };
   }
   return {
     text: options?.shouldSurfaceToControlUi
-      ? renderControlUiAgentFailureCopy()
+      ? renderControlUiAgentFailureCopy(options?.locale)
       : options?.includeDetails
         ? formatVerboseExternalRunFailureText(
-            renderUserFacingText(normalizedMessage, { errorContext: true }),
+            renderUserFacingText(normalizedMessage, {
+              errorContext: true,
+              locale: options?.locale,
+            }),
+            options?.locale,
           )
-        : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+        : messageCopy(options?.locale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT"),
     isGenericRunnerFailure: true,
   };
 }
@@ -507,12 +557,15 @@ export function markPostCompactionModelFailurePayload(
     : payload;
 }
 
-export function renderPostCompactionModelFailurePayload(payload: ReplyPayload): ReplyPayload {
+export function renderPostCompactionModelFailurePayload(
+  payload: ReplyPayload,
+  locale?: string,
+): ReplyPayload {
   return getReplyPayloadMetadata(payload)?.postCompactionModelFailure === true &&
     payload.text !== undefined
     ? copyReplyPayloadMetadata(payload, {
         ...payload,
-        text: `⚠️ Context compaction succeeded, but the later model request still failed. ${payload.text.replace(/^⚠️\s*/u, "")}`,
+        text: `⚠️ ${resolveMessageLocale(locale) === "de" ? "Die Kontextkomprimierung war erfolgreich, aber die anschließende Modellanfrage ist fehlgeschlagen." : "Context compaction succeeded, but the later model request still failed."} ${payload.text.replace(/^⚠️\s*/u, "")}`,
       })
     : payload;
 }
@@ -531,13 +584,14 @@ export function resolveAgentRunFailureText(params: {
 }
 
 export function buildTerminalAgentRunFailureReplyPayload(params: {
+  locale?: string;
   replyExpectation: ReplyExpectation;
   visibleReplyDelivered: boolean;
 }): ReplyPayload {
   return markAgentRunFailureReplyPayload({
     text: resolveAgentRunFailureText({
       ...params,
-      text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+      text: messageCopy(params.locale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT"),
       isGenericRunnerFailure: true,
     }),
   });
@@ -564,7 +618,7 @@ export function shouldAppendRefusalToMediaOnlyReply(
 
 export async function resolveTerminalAgentRunFailurePayload(params: {
   result: EmbeddedAgentRunResult;
-  run: Parameters<typeof shouldDeliverMissingReplyNotice>[0];
+  run: Parameters<typeof shouldDeliverMissingReplyNotice>[0] & { messageLocale?: string };
   visibleReplyDelivered: () => Promise<boolean>;
 }): Promise<ReplyPayload | undefined> {
   const terminalError = params.result.meta?.error;
@@ -608,6 +662,7 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
     return markAgentRunFailureReplyPayload({ text: terminalError.message });
   }
   return buildTerminalAgentRunFailureReplyPayload({
+    locale: params.run.messageLocale,
     replyExpectation,
     visibleReplyDelivered:
       replyExpectation === "optional" ? await params.visibleReplyDelivered() : false,
@@ -627,20 +682,35 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     isAgentHarnessPreflightError(params.err) ||
     findLocalWorkerTaskFailure(params.err)
   ) {
-    const reply = buildExternalRunFailureReply({
-      message,
-      error: params.err,
-    });
+    const reply = buildExternalRunFailureReply(
+      {
+        message,
+        error: params.err,
+      },
+      { locale: params.sessionCtx.MessageLocale },
+    );
     return reply.isGenericRunnerFailure
       ? undefined
       : markAgentRunFailureReplyPayload({ text: reply.text });
   }
-  const failoverFacts = resolveReplyFailoverFacts(params.err, message, params.config);
+  const failoverFacts = resolveReplyFailoverFacts(
+    params.err,
+    message,
+    params.config,
+    params.sessionCtx.MessageLocale,
+  );
   const attempts = readFallbackAttempts(params.err);
   const withDetail = (text: string) =>
-    appendAudienceFailureDetail(text, params.err, params.sessionCtx, params.config);
+    appendAudienceFailureDetail(
+      text,
+      params.err,
+      params.sessionCtx,
+      params.config,
+      params.sessionCtx.MessageLocale,
+    );
   const sharedText = resolveSharedProviderFailureText({
     ...params,
+    locale: params.sessionCtx.MessageLocale,
     attempts,
     error: params.err,
     facts: failoverFacts,
@@ -656,6 +726,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     facts: failoverFacts,
     attempts,
     config: params.config,
+    locale: params.sessionCtx.MessageLocale,
   });
   const knownFailureText =
     failureSummary?.kind === "billing"
@@ -671,6 +742,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
           includeAuthProfileId: !isNonDirectConversationContext(params.sessionCtx),
           includeDetails: isVerboseFailureDetailEnabled(params.resolvedVerboseLevel),
           failoverFacts,
+          locale: params.sessionCtx.MessageLocale,
         },
       );
   if (externalRunFailureReply.isGenericRunnerFailure) {

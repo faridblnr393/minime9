@@ -14,6 +14,7 @@ import {
   formatTransportErrorCopy,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { resolveMessageLocale } from "../../shared/message-locale.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
@@ -40,6 +41,7 @@ import {
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { extractFailoverSignalDetails } from "./signal-details.js";
 import type { FailoverReason } from "./signal.js";
+import { messageCopy } from "./user-message-catalog.js";
 
 export const ERROR_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error|request failed|failed|exception)(?:\s+\d{3})?[:\s-]+/i;
@@ -97,115 +99,178 @@ export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`
 
 export function renderSpecificProviderAccessFailureCopy(
   failure: ReturnType<typeof classifySpecificProviderAccessFailure>,
+  locale?: string,
 ): string | undefined {
-  if (failure === API_KEY_EXPIRED_ERROR_CODE) {
-    // Keep the existing plain-channel and recorded-copy forms in sync.
-    return `⚠️ ${API_KEY_EXPIRED_USER_TEXT}`;
+  if (!failure) {
+    return undefined;
   }
-  return failure && renderClassifiedAssistantRequestFailureCopy({ code: failure });
+  const copy = renderClassifiedAssistantRequestFailureCopy(
+    { code: failure },
+    resolveMessageLocale(locale),
+  );
+  return failure === API_KEY_EXPIRED_ERROR_CODE && copy ? `⚠️ ${copy}` : copy;
 }
 
-function renderCompletedWorkGuidance(retryAt?: string): string {
+function renderCompletedWorkGuidance(retryAt?: string, locale?: string): string {
+  if (resolveMessageLocale(locale) === "de") {
+    return `Prüfe den Gesprächsverlauf auf bereits erledigte Arbeit, bevor du es${retryAt ? ` nach ${retryAt}` : ""} erneut versuchst.`;
+  }
   return `Check the conversation for completed work before trying again${retryAt ? ` after ${retryAt}` : ""}.`;
 }
 
 export function renderContextOverflowReplyCopy(params: {
+  locale?: string;
   checkWork?: boolean;
   retryAt?: string;
 }): string {
+  if (resolveMessageLocale(params.locale) === "de") {
+    const guidance = params.checkWork
+      ? renderCompletedWorkGuidance(params.retryAt, params.locale)
+      : "Kürze deine Nachricht oder wähle ein Modell mit einem größeren Kontextfenster.";
+    return `⚠️ Die Anfrage ist zu groß für dieses Modell. ${guidance}`;
+  }
   const guidance = params.checkWork
     ? renderCompletedWorkGuidance(params.retryAt)
     : "If your message is long, try a shorter version.";
   return `⚠️ This chat has more information than the model can accept at once. ${guidance}`;
 }
 
+const GERMAN_FORMAT_FAILURE_COPY =
+  renderClassifiedAssistantRequestFailureCopy({ reason: "format" }, "de") ??
+  PROVIDER_SCHEMA_REJECTION_USER_TEXT;
+
 export function renderSharedProviderFailureCopy(params: {
   reason: FailoverReason | "missing_auth" | "expired_key" | "login_refresh" | undefined;
   owner: boolean;
+  locale?: string;
   retryAt?: string;
   checkWork?: boolean;
 }): string | undefined {
   const { owner, reason, retryAt, checkWork } = params;
+  const german = resolveMessageLocale(params.locale) === "de";
   const retry = checkWork
     ? undefined
     : retryAt
-      ? `Try again after ${retryAt}.`
-      : "Try again later.";
-  const models = "The Gateway owner can check the connection under Models in the OpenClaw app.";
-  const switchModel =
-    "The Gateway owner can choose another model under Models in the OpenClaw app.";
+      ? german
+        ? `Versuche es nach ${retryAt} erneut.`
+        : `Try again after ${retryAt}.`
+      : german
+        ? "Versuche es später erneut."
+        : "Try again later.";
+  const models = german
+    ? "Der Gateway-Betreiber kann die Verbindung unter Modelle in der OpenClaw-App prüfen."
+    : "The Gateway owner can check the connection under Models in the OpenClaw app.";
+  const switchModel = german
+    ? "Der Gateway-Betreiber kann unter Modelle in der OpenClaw-App ein anderes Modell wählen."
+    : "The Gateway owner can choose another model under Models in the OpenClaw app.";
   let cause: string;
   let action: string | undefined;
   switch (reason) {
     case "missing_auth":
-      cause = "This assistant can’t reply because its AI service connection isn’t set up.";
+      cause = german
+        ? "Der Assistent kann nicht antworten, weil seine Verbindung zum KI-Dienst nicht eingerichtet ist."
+        : "This assistant can’t reply because its AI service connection isn’t set up.";
       action = owner ? models : undefined;
       break;
     case "expired_key":
-      cause = "The key this assistant uses for the AI service has expired.";
+      cause = german
+        ? "Der Schlüssel des Assistenten für den KI-Dienst ist abgelaufen."
+        : "The key this assistant uses for the AI service has expired.";
       action = owner
-        ? "The Gateway owner can replace the expired key for this connection."
+        ? german
+          ? "Der Gateway-Betreiber kann den abgelaufenen Schlüssel für diese Verbindung ersetzen."
+          : "The Gateway owner can replace the expired key for this connection."
         : undefined;
       break;
     case "login_refresh":
-      cause = "This assistant couldn’t renew its sign-in to the AI service.";
+      cause = german
+        ? "Der Assistent konnte seine Anmeldung beim KI-Dienst nicht erneuern."
+        : "This assistant couldn’t renew its sign-in to the AI service.";
       action = owner ? models : undefined;
       break;
     case "auth":
     case "auth_permanent":
-      cause = "This assistant couldn’t sign in to the AI service.";
+      cause = german
+        ? "Der Assistent konnte sich nicht beim KI-Dienst anmelden."
+        : "This assistant couldn’t sign in to the AI service.";
       action = owner ? models : undefined;
       break;
     case "billing":
-      cause = "The AI service reported a billing problem with the account this assistant uses.";
+      cause = german
+        ? "Der KI-Dienst meldet ein Abrechnungsproblem für das Konto des Assistenten."
+        : "The AI service reported a billing problem with the account this assistant uses.";
       action = owner
-        ? "The Gateway owner can check that account’s billing with the AI service."
+        ? german
+          ? "Der Gateway-Betreiber kann die Abrechnung dieses Kontos beim KI-Dienst prüfen."
+          : "The Gateway owner can check that account’s billing with the AI service."
         : undefined;
       break;
     case "rate_limit":
     case "overloaded":
       cause =
         reason === "rate_limit"
-          ? "The AI service is rate limiting this assistant."
-          : "This assistant’s AI service is busy.";
+          ? german
+            ? "Der KI-Dienst begrenzt die Anfragen des Assistenten."
+            : "The AI service is rate limiting this assistant."
+          : german
+            ? "Der KI-Dienst des Assistenten ist ausgelastet."
+            : "This assistant’s AI service is busy.";
       action = reason === "overloaded" && owner && checkWork ? switchModel : retry;
       break;
     case "session_expired":
-      cause = "The previous AI conversation is no longer available.";
+      cause = german
+        ? "Das bisherige Gespräch mit dem KI-Dienst ist nicht mehr verfügbar."
+        : "The previous AI conversation is no longer available.";
       action = owner
-        ? "The Gateway owner can start a new conversation with /new and check Models in the OpenClaw app if this happens again."
-        : "Someone with permission to reset this chat can start a new conversation with /new.";
+        ? german
+          ? "Der Gateway-Betreiber kann mit /new ein neues Gespräch starten und bei erneutem Auftreten die Modelle in der OpenClaw-App prüfen."
+          : "The Gateway owner can start a new conversation with /new and check Models in the OpenClaw app if this happens again."
+        : german
+          ? "Wer diesen Chat zurücksetzen darf, kann mit /new ein neues Gespräch starten."
+          : "Someone with permission to reset this chat can start a new conversation with /new.";
       break;
     case "context_overflow":
-      return renderContextOverflowReplyCopy({ checkWork, retryAt });
+      return renderContextOverflowReplyCopy({ checkWork, retryAt, locale: params.locale });
     case "timeout":
       if (!checkWork) {
         return undefined;
       }
-      cause = "The request to this assistant’s AI service timed out.";
+      cause = german
+        ? "Die Anfrage an den KI-Dienst des Assistenten hat zu lange gedauert."
+        : "The request to this assistant’s AI service timed out.";
       break;
     case "server_error":
-      cause = "This assistant’s AI service couldn’t complete the request.";
+      cause = german
+        ? "Der KI-Dienst des Assistenten konnte die Anfrage nicht abschließen."
+        : "This assistant’s AI service couldn’t complete the request.";
       action = owner ? switchModel : retry;
       break;
     case "route_unavailable":
-      cause = "The AI service can’t serve the model this assistant uses right now.";
+      cause = german
+        ? "Der KI-Dienst kann das Modell des Assistenten gerade nicht bereitstellen."
+        : "The AI service can’t serve the model this assistant uses right now.";
       action = owner ? switchModel : undefined;
       break;
     case "model_not_found":
-      cause = "The AI service couldn’t find the model this assistant uses.";
+      cause = german
+        ? "Der KI-Dienst konnte das Modell des Assistenten nicht finden."
+        : "The AI service couldn’t find the model this assistant uses.";
       action = owner ? switchModel : undefined;
       break;
     case "tls_certificate":
-      cause = "This assistant couldn’t connect securely to the AI service.";
+      cause = german
+        ? "Der Assistent konnte keine sichere Verbindung zum KI-Dienst herstellen."
+        : "This assistant couldn’t connect securely to the AI service.";
       action = owner
-        ? "The Gateway owner can check the certificate for that connection."
+        ? german
+          ? "Der Gateway-Betreiber kann das Zertifikat für diese Verbindung prüfen."
+          : "The Gateway owner can check the certificate for that connection."
         : undefined;
       break;
     default:
       return undefined;
   }
-  const status = checkWork ? ` ${renderCompletedWorkGuidance(retryAt)}` : "";
+  const status = checkWork ? ` ${renderCompletedWorkGuidance(retryAt, params.locale)}` : "";
   return `⚠️ ${cause}${status}${action ? ` ${action}` : ""}`;
 }
 
@@ -217,17 +282,20 @@ export function renderStorageFailureSummary(
 
 export function renderAssistantRequestFailureCopy(
   facts: AssistantRequestFailureCopyFacts,
+  locale?: string,
 ): string | undefined {
   if (facts.storageFailure) {
     return `⚠️ ${STORAGE_FAILURE_COPY[facts.storageFailure]} ${ERROR_DETAILS_HINT}`;
   }
   if (facts.code === "incomplete_tool_call") {
-    return "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.";
+    return resolveMessageLocale(locale) === "de"
+      ? "⚠️ Die Aufgabe konnte nicht abgeschlossen werden. Einige Aktionen können bereits ausgeführt worden sein. Prüfe ihre Ergebnisse, bevor du fortfährst."
+      : "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.";
   }
   if (facts.code === DEGENERATE_OUTPUT_ERROR_CODE) {
     return "⚠️ The model returned only blank output in a tool call, so OpenClaw stopped this reply. Earlier actions in this turn may have completed; ask it to continue, or choose another model.";
   }
-  const copy = renderClassifiedAssistantRequestFailureCopy(facts);
+  const copy = renderClassifiedAssistantRequestFailureCopy(facts, resolveMessageLocale(locale));
   if (copy) {
     return `⚠️ ${copy}`;
   }
@@ -239,7 +307,9 @@ export function renderAssistantRequestFailureCopy(
   if (!hasStatus && !facts.provider?.trim() && !facts.model?.trim()) {
     return undefined;
   }
-  return `⚠️ OpenClaw couldn't finish this reply. ${ERROR_DETAILS_HINT}`;
+  return resolveMessageLocale(locale) === "de"
+    ? "⚠️ OpenClaw konnte diese Antwort nicht abschließen. Details findest du unter Einstellungen → Protokolle oder mit `openclaw logs --follow`."
+    : `⚠️ OpenClaw couldn't finish this reply. ${ERROR_DETAILS_HINT}`;
 }
 
 export function renderRuntimeCoordinationFailureCopy(code: string | undefined): string | undefined {
@@ -248,6 +318,7 @@ export function renderRuntimeCoordinationFailureCopy(code: string | undefined): 
 }
 
 type FailureCopyOptions = {
+  locale?: string;
   includeRawFormatDetails?: boolean;
 };
 
@@ -354,6 +425,7 @@ export function appendProviderErrorDetail(
   reason?: FailoverReason | null,
   code?: string,
   shared = false,
+  locale?: string,
 ): string {
   if (
     typeof raw !== "string" ||
@@ -376,7 +448,9 @@ export function appendProviderErrorDetail(
   const message = watchdogDetail
     ? watchdogDetail
     : genericTimeout
-      ? "Timeout stage and duration were not reported."
+      ? resolveMessageLocale(locale) === "de"
+        ? "Phase und Dauer der Zeitüberschreitung wurden nicht angegeben."
+        : "Timeout stage and duration were not reported."
       : reason === "timeout"
         ? undefined
         : shared
@@ -404,7 +478,12 @@ function appendSanitizedErrorDetail(
     : `${copy}${ERROR_DETAILS_SEPARATOR}${detail}`;
 }
 
-export function appendFailoverErrorDetail(text: string, error: unknown, shared = false): string {
+export function appendFailoverErrorDetail(
+  text: string,
+  error: unknown,
+  shared = false,
+  locale?: string,
+): string {
   if (!isFailoverError(error) || error.providerAuthoredUserMessage) {
     return text;
   }
@@ -449,46 +528,60 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
     }
     return appendSanitizedErrorDetail(text, parts.join("; ") + ".", shared);
   }
-  return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
+  return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared, locale);
 }
 
 export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
   const candidate = readProviderErrorMessage(raw);
   if (isSessionTranscriptValidationErrorMessage(candidate)) {
-    return "OpenClaw couldn't read this conversation's history. Ask the Gateway operator to try `openclaw doctor --fix`. If it still fails, preserve the history and contact support with the Gateway logs.";
+    return resolveMessageLocale(options?.locale) === "de"
+      ? "OpenClaw konnte den Gesprächsverlauf nicht lesen. Bitte den Gateway-Betreiber, `openclaw doctor --fix` auszuführen. Bewahre bei erneutem Auftreten den Verlauf auf und kontaktiere den Support mit den Gateway-Protokollen."
+      : "OpenClaw couldn't read this conversation's history. Ask the Gateway operator to try `openclaw doctor --fix`. If it still fails, preserve the history and contact support with the Gateway logs.";
   }
   const embeddingModel = candidate.match(/^"([\w./:-]{1,200})" does not support chat$/u)?.[1];
   if (embeddingModel) {
     const model = escapeMarkdownText(redactSensitiveText(embeddingModel, { mode: "tools" }));
-    return `${model} is an embedding model and cannot chat; pick a chat model with /model (or remove it from models.providers.ollama.models).`;
+    return resolveMessageLocale(options?.locale) === "de"
+      ? `${model} ist ein Embedding-Modell und unterstützt keinen Chat. Wähle mit /model ein Chat-Modell oder entferne es aus models.providers.ollama.models.`
+      : `${model} is an embedding model and cannot chat; pick a chat model with /model (or remove it from models.providers.ollama.models).`;
   }
   if (PROVIDER_CACHE_CONTROL_LIMIT_RE.test(candidate)) {
-    return "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the OpenClaw app.";
+    return resolveMessageLocale(options?.locale) === "de"
+      ? "Der KI-Dienst konnte dieses Gespräch nicht annehmen. Starte mit /new ein neues Gespräch oder wähle ein anderes Modell in der OpenClaw-App."
+      : "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the OpenClaw app.";
   }
   if (isUnsupportedReasoningEffortParameterError(candidate)) {
-    return "This model endpoint does not support reasoning_effort. Set compat.supportsReasoningEffort: false on this model in your custom provider configuration and try again.";
+    return resolveMessageLocale(options?.locale) === "de"
+      ? "Dieser Modell-Endpunkt unterstützt reasoning_effort nicht. Setze für das Modell in deiner Anbieter-Konfiguration compat.supportsReasoningEffort: false und versuche es erneut."
+      : "This model endpoint does not support reasoning_effort. Set compat.supportsReasoningEffort: false on this model in your custom provider configuration and try again.";
   }
   if (candidate.length > 300 || !PROVIDER_OUTPUT_TOKEN_LIMIT_RE.test(candidate)) {
+    const fallback =
+      resolveMessageLocale(options?.locale) === "de"
+        ? GERMAN_FORMAT_FAILURE_COPY
+        : PROVIDER_SCHEMA_REJECTION_USER_TEXT;
     if (!candidate || /^[{<]/u.test(candidate)) {
-      return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
+      return fallback;
     }
     if (candidate.startsWith("[")) {
       try {
         JSON.parse(candidate);
-        return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
+        return fallback;
       } catch {
         if (!/^\[[a-z_$][\w$.-]*\](?:\s|:|$)/iu.test(candidate)) {
-          return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
+          return fallback;
         }
       }
     }
     if (options?.includeRawFormatDetails === false) {
-      return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
+      return fallback;
     }
     const detail = sanitizeProviderErrorMessage(candidate);
-    return detail ? formatProviderRejectionMarkdown(detail) : PROVIDER_SCHEMA_REJECTION_USER_TEXT;
+    return detail ? formatProviderRejectionMarkdown(detail, options?.locale) : fallback;
   }
-  return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
+  return resolveMessageLocale(options?.locale) === "de"
+    ? "Die eingestellte Antwortlänge ist zu groß für dieses Modell. Verringere das Antwortlimit in den Einstellungen der OpenClaw-App oder wähle ein anderes Modell."
+    : "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
 }
 
 export function renderAssistantFormatFailureCopy(
@@ -502,7 +595,9 @@ export function renderAssistantFormatFailureCopy(
   options?: FailureCopyOptions,
 ): string | undefined {
   if (message.errorCode === "item_conflict" || message.errorMessage === ITEM_CONFLICT_USER_TEXT) {
-    return ITEM_CONFLICT_USER_TEXT;
+    return resolveMessageLocale(options?.locale) === "de"
+      ? renderAssistantRequestFailureCopy({ code: "item_conflict" }, "de")
+      : ITEM_CONFLICT_USER_TEXT;
   }
   for (const [isBody, raw] of [
     [true, message.errorBody],
@@ -518,7 +613,9 @@ export function renderAssistantFormatFailureCopy(
         info?.message ?? raw.trim(),
       )
     ) {
-      return ITEM_CONFLICT_USER_TEXT;
+      return resolveMessageLocale(options?.locale) === "de"
+        ? renderAssistantRequestFailureCopy({ code: "item_conflict" }, "de")
+        : ITEM_CONFLICT_USER_TEXT;
     }
     if (isBody && !info?.message) {
       continue;
@@ -537,7 +634,7 @@ export function renderAssistantFormatFailureCopy(
       continue;
     }
     const copy = renderFormatErrorCopy(raw, options);
-    if (copy !== PROVIDER_SCHEMA_REJECTION_USER_TEXT) {
+    if (copy !== PROVIDER_SCHEMA_REJECTION_USER_TEXT && copy !== GERMAN_FORMAT_FAILURE_COPY) {
       return copy;
     }
   }
@@ -690,4 +787,11 @@ export function renderRecordedAssistantFailureCopy(
     return classifiedCopy;
   }
   return formatTransportErrorCopy([raw, code].filter(Boolean).join(" ")) ?? classifiedCopy;
+}
+
+export function renderControlUiAgentFailureCopy(locale?: string): string {
+  if (resolveMessageLocale(locale) === "de") {
+    return messageCopy(locale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT");
+  }
+  return `⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. ${ERROR_DETAILS_HINT}`;
 }

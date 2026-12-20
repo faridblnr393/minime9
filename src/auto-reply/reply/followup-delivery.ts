@@ -163,7 +163,9 @@ export async function resolveFollowupDeliveryDecision(params: {
     payloads.map((payload) => {
       const marked = markPostCompactionModelFailurePayload(postCompactionModelFailure, payload);
       // A typed failure's text will be rendered when the follow-up chooses its sink.
-      return marked.failure ? marked : renderPostCompactionModelFailurePayload(marked);
+      return marked.failure
+        ? marked
+        : renderPostCompactionModelFailurePayload(marked, turn.queued.run.messageLocale);
     });
   if (execution.outcome.kind === "rejected") {
     if (!isInteractive) {
@@ -524,7 +526,12 @@ export async function deliverFollowupDecision(params: {
   const prepareFailureForChannel = (payload: ReplyPayload, channel: string | undefined) =>
     payload.failure
       ? renderPostCompactionModelFailurePayload(
-          prepareProviderFailurePayload(payload, { cfg: turn.config, channel }),
+          prepareProviderFailurePayload(payload, {
+            cfg: turn.config,
+            channel,
+            messageLocale: turn.queued.run.messageLocale,
+          }),
+          turn.queued.run.messageLocale,
         )
       : payload;
   const progressCompletion =

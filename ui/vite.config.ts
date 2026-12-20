@@ -6,7 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants } from "node:zlib";
+import { buildSync, transformSync } from "esbuild";
 import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
+import postcss from "postcss";
 import {
   runnerImport,
   type Plugin,
@@ -49,6 +51,107 @@ const outDir = path.resolve(here, "../dist/control-ui");
 const CONTROL_UI_GIT_READ_TIMEOUT_MS = 2_000;
 const require = createRequire(import.meta.url);
 const json5EsmPath = require.resolve("json5/dist/index.mjs");
+
+function buildControlUiThemePresentation(inputs: Set<string>) {
+  const base = path.join(here, "src/styles/base.css");
+  inputs.add(base);
+  const tokens = postcss.parse(fs.readFileSync(base, "utf8"));
+  tokens.walkDecls((declaration) => {
+    if (!declaration.prop.startsWith("--")) {
+      declaration.remove();
+    }
+  });
+  tokens.walkRules((rule) => {
+    if (!rule.selector.startsWith(":root") || !rule.nodes.length) {
+      rule.remove();
+    }
+  });
+  tokens.walkAtRules((rule) => {
+    if (!rule.nodes?.length) {
+      rule.remove();
+    }
+  });
+  tokens.walkComments((comment) => {
+    comment.remove();
+  });
+  const css = transformSync(tokens.toString(), {
+    loader: "css",
+    minify: true,
+    legalComments: "none",
+  }).code;
+  const bundled = buildSync({
+    absWorkingDir: here,
+    stdin: {
+      contents:
+        'export { applyControlUiAccent, clearControlUiThemeColors, syncControlUiThemeLinks } from "./src/app/control-ui-presentation.ts";' +
+        'export { parseImportedCustomTheme, syncCustomThemeStyleTag } from "./src/app/custom-theme.ts";' +
+        `export const baseTokens = ${JSON.stringify(css)};`,
+      resolveDir: here,
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    metafile: true,
+    format: "iife",
+    globalName: "__OPENCLAW_BOOT_PRESENTATION__",
+    platform: "browser",
+    target: "es2020",
+    minify: true,
+    legalComments: "none",
+  });
+  for (const file of Object.keys(bundled.metafile.inputs)) {
+    if (file !== "<stdin>") {
+      inputs.add(path.resolve(here, file));
+    }
+  }
+  const source = bundled.outputFiles[0]!.text;
+  const digest = createHash("sha256").update(source).digest();
+  const fileName = `assets/theme-presentation-${digest.toString("hex")}.js`;
+  const integrity = `sha256-${digest.toString("base64")}`;
+  return { source, fileName, integrity };
+}
+
+function controlUiThemePresentationPlugin(inputs: Set<string>, isBuild: boolean): Plugin {
+  let presentation = isBuild ? buildControlUiThemePresentation(inputs) : undefined;
+  const developmentAssets = new Map<string, string>();
+  return {
+    name: "control-ui-theme-presentation",
+    buildStart() {
+      if (isBuild && presentation) {
+        this.emitFile({
+          type: "asset",
+          fileName: presentation.fileName,
+          source: presentation.source,
+        });
+      }
+    },
+    transformIndexHtml: {
+      order: "pre",
+      handler(html) {
+        if (!isBuild || !presentation) {
+          presentation = buildControlUiThemePresentation(inputs);
+        }
+        if (!isBuild) {
+          developmentAssets.set(`/${presentation.fileName}`, presentation.source);
+        }
+        return html.replace(
+          "/* control-ui-theme-presentation */",
+          `bootPresentationAsset = ${JSON.stringify([presentation.fileName, presentation.integrity])};`,
+        );
+      },
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const source = developmentAssets.get(req.url?.split("?")[0] ?? "");
+        if (source === undefined) {
+          return next();
+        }
+        res.setHeader("Content-Type", "text/javascript; charset=utf-8");
+        res.end(source);
+      });
+    },
+  };
+}
 
 type ControlUiViteAlias = {
   find: string | RegExp;
@@ -639,7 +742,6 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
 }
 
 function compactControlUiDocument(html: string): string {
-  const { transformSync }: typeof import("esbuild") = require("esbuild");
   const scripts = html.replace(
     /<script\b([^>]*)>([\s\S]*?)<\/script>/gu,
     (element, attributes: string, source: string) => {
@@ -956,14 +1058,33 @@ export default function controlUiViteConfig(
       controlUiBootPreloadsPlugin(),
       controlUiNavigationPreloadsPlugin(),
       controlUiPrecompressedAssetsPlugin(),
+      controlUiThemePresentationPlugin(copiedInputs, options.command !== "serve"),
       {
         name: "control-ui-status-sidebar",
-        transformIndexHtml: { order: "pre", handler: inlineControlUiStatusSidebar },
+        transformIndexHtml: {
+          order: "pre",
+          handler: inlineControlUiStatusSidebar,
+        },
       },
       controlUiBuildOutputPlugin(buildInfo, copiedInputs),
       ...controlUiUpdateCachePlugins(),
       {
         name: "control-ui-dev-stubs",
+        transformIndexHtml() {
+          if (options.command === "serve") {
+            return [
+              {
+                tag: "meta",
+                attrs: {
+                  name: "openclaw-dev-gateway",
+                  content: devGateway?.gateway.gatewayUrl ?? "",
+                },
+                injectTo: "head-prepend",
+              },
+            ];
+          }
+          return [];
+        },
         configureServer(server) {
           if (devGateway) {
             return;

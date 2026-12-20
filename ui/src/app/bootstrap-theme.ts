@@ -6,7 +6,11 @@ import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
-import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
+import {
+  applyControlUiAccent,
+  controlUiAppliedColors,
+  syncControlUiSystemChrome,
+} from "./control-ui-presentation.ts";
 import { syncCustomThemeStyleTag } from "./custom-theme.ts";
 import { nativeEmbedHost } from "./native-web-chrome.ts";
 import { backgroundPreferenceStorageKey } from "./settings-background.ts";
@@ -24,6 +28,32 @@ import type { CatalogTheme, createThemeCatalog, ThemeCatalogSnapshot } from "./t
 import { resolveTheme, syncThemePaletteStylesheet, type ThemeMode } from "./theme.ts";
 import { applyTypefaceOverrides, resolveTypefaces, syncTypefaceStylesheets } from "./typography.ts";
 
+declare global {
+  interface Window {
+    __OPENCLAW_THEME_CACHE__?: {
+      readAccent(key: string, theme: string): string | null | undefined;
+      clear(): void;
+      forget(key: string, theme: string): void;
+      apply(
+        key: string,
+        theme: string,
+        mode: ThemeMode,
+        includeComputed?: boolean,
+        accentPreference?: string,
+      ): "light" | "dark" | undefined;
+      save(
+        key: string,
+        theme: string,
+        mode: "light" | "dark",
+        palette?: CatalogTheme["palette"],
+        fixedMode?: "light" | "dark",
+        accentOverride?: string | null,
+        expectedRaw?: string,
+      ): string | undefined;
+    };
+  }
+}
+
 function themeBranding(settings: UiPreferences, catalogTheme?: CatalogTheme) {
   return (
     catalogTheme?.branding ?? resolveThemeBranding(builtinThemeBrandingOverrides(settings.theme))
@@ -34,11 +64,17 @@ function subscribeMediaQuery(query: string, onChange: () => void): () => void {
   return listen(globalThis.matchMedia(query), "change", onChange);
 }
 
-function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogTheme): void {
+function applyThemePresentation(
+  settings: UiPreferences,
+  catalogTheme: CatalogTheme | undefined,
+  unavailable: boolean,
+): { mode: "light" | "dark"; save?: () => void } | undefined {
   if (typeof document === "undefined") {
-    return;
+    return undefined;
   }
   const root = document.documentElement;
+  const cache = window["__OPENCLAW_THEME_CACHE__"];
+  cache?.clear();
   const dynamic = settings.theme.includes("/");
   const effectiveTheme = dynamic && !catalogTheme ? "claw" : settings.theme;
   const mode = catalogTheme?.mode ?? settings.themeMode;
@@ -56,14 +92,51 @@ function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogT
     delete root.dataset.themeAvatarHat;
   }
   root.dataset.themeResolved = root.dataset.themeMode;
-  root.style.colorScheme = root.dataset.themeMode;
   root.style.setProperty("--control-ui-text-scale", `${(settings.textScale ?? 100) / 100}`);
   const typefaces = resolveTypefaces(effectiveTheme, settings.fontUi, settings.fontChat);
   syncTypefaceStylesheets(typefaces);
   applyTypefaceOverrides(settings.fontUi, settings.fontChat);
-  syncCustomThemeStyleTag(catalogTheme?.palette ?? settings.customTheme);
+  syncCustomThemeStyleTag(
+    catalogTheme?.palette ?? (settings.theme === "custom" ? settings.customTheme : undefined),
+  );
+  const key = settingsKeyForGateway(settings.gatewayUrl);
+  if (unavailable) {
+    cache?.forget(key, settings.theme);
+  }
+  const stylesheet = document.getElementById(`openclaw-theme-palette-${settings.theme}`);
+  const livePalette = dynamic
+    ? Boolean(catalogTheme)
+    : settings.theme === "claw" ||
+      settings.theme === "custom" ||
+      (stylesheet instanceof HTMLLinkElement && Boolean(stylesheet.sheet));
+  const cachedMode =
+    !livePalette && !unavailable
+      ? cache?.apply(key, settings.theme, settings.themeMode, !dynamic)
+      : undefined;
+  root.style.colorScheme = root.dataset.themeMode;
   applyControlUiAccent(settings.accent);
   syncControlUiSystemChrome(true);
+
+  let savedRaw: string | undefined;
+  return {
+    mode: cachedMode ?? resolvedMode,
+    save:
+      !root.classList.contains("openclaw-native-ios") && livePalette
+        ? () => {
+            savedRaw =
+              cache?.save(
+                key,
+                settings.theme,
+                resolvedMode,
+                catalogTheme?.palette ??
+                  (settings.theme === "custom" ? settings.customTheme : undefined),
+                catalogTheme?.mode,
+                controlUiAppliedColors.accentOverride,
+                savedRaw,
+              ) ?? savedRaw;
+          }
+        : undefined,
+  };
 }
 
 function livePreferencesKey(settings: UiPreferences): string {
@@ -118,7 +191,10 @@ export function createApplicationTheme(
   let catalogRequested = false;
   let catalogLoadError: ThemeCatalogSnapshot | undefined;
   let disposed = false;
+  let saveAppliedColors: (() => void) | undefined;
+  const stopAppliedColors = controlUiAppliedColors.subscribe(() => saveAppliedColors?.());
   const publish = () => {
+    saveAppliedColors = undefined;
     const generation = ++presentationGeneration;
     let preferencesPublished = false;
     const previousBranding = currentThemeBranding();
@@ -127,16 +203,36 @@ export function createApplicationTheme(
     const branding = themeBranding(presentation, catalogTheme);
     setCurrentThemeBranding(branding);
     syncThemePaletteStylesheet(presentation.theme, () => {
-      if (generation !== presentationGeneration) {
+      if (
+        disposed ||
+        generation !== presentationGeneration ||
+        gateway.connection.gatewayUrl !== presentation.gatewayUrl
+      ) {
         return;
       }
-      applyThemePresentation(presentation, catalogTheme);
+      const applied = applyThemePresentation(
+        presentation,
+        catalogTheme,
+        catalog?.isUnavailable(presentation.theme) ?? false,
+      );
       const mode = catalogTheme?.mode ?? presentation.themeMode;
       appliedPalette = {
         revision: generation,
         theme: presentation.theme,
-        resolvedMode: resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark",
+        resolvedMode:
+          applied?.mode ??
+          (resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark"),
       };
+      saveAppliedColors = () => {
+        if (
+          !disposed &&
+          generation === presentationGeneration &&
+          gateway.connection.gatewayUrl === presentation.gatewayUrl
+        ) {
+          applied?.save?.();
+        }
+      };
+      saveAppliedColors();
       if (preferencesPublished) {
         listeners.publish();
       }
@@ -224,11 +320,12 @@ export function createApplicationTheme(
     const next = loadUiPreferences(gateway.connection.gatewayUrl);
     const changed = livePreferencesKey(next) !== livePreferencesKey(settings);
     const appearanceChanged = appearanceKey(next) !== appearanceKey(settings);
+    const scopeChanged = next.gatewayUrl !== settings.gatewayUrl;
     settings = next;
     if (changed) {
       void loadCatalog();
     }
-    if (appearanceChanged) {
+    if (scopeChanged || appearanceChanged) {
       publish();
       syncSystemThemeListener();
     } else if (changed || options?.notify) {
@@ -282,6 +379,9 @@ export function createApplicationTheme(
     },
     get resolvedMode() {
       const presentation = presentationPreferences();
+      if (presentation.theme.includes("/") && appliedPalette?.theme === presentation.theme) {
+        return appliedPalette.resolvedMode;
+      }
       const mode = catalog?.theme(presentation.theme)?.mode ?? presentation.themeMode;
       return resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark";
     },
@@ -301,6 +401,8 @@ export function createApplicationTheme(
       disposed = true;
       catalog?.dispose();
       stopPreferences();
+      stopAppliedColors();
+      saveAppliedColors = undefined;
       stopStorage?.();
       stopGateway();
       presentationGeneration += 1;

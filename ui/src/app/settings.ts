@@ -152,16 +152,12 @@ export function resolvePageGatewaySettings(settings: UiSettings): UiSettings {
   if (gatewayOriginScope(settings.gatewayUrl) === gatewayOriginScope(effectiveUrl)) {
     return settings;
   }
-  const session = loadGatewaySessionSelection(effectiveUrl);
   return {
-    ...settings,
-    gatewayUrl: effectiveUrl,
+    ...loadUiPreferences(effectiveUrl),
     token: resolveGatewayCredentialsForUrlEdit(settings.gatewayUrl, effectiveUrl, {
       token: settings.token,
       password: "",
     }).token,
-    sessionKey: session.sessionKey,
-    lastActiveSessionKey: session.lastActiveSessionKey,
   };
 }
 

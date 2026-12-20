@@ -100,7 +100,12 @@ export function createThemeCatalog(
 
   const refresh = () => {
     const client = gateway.snapshot.client;
-    if (disposed || gateway.snapshot.phase !== "connected" || !client) {
+    if (
+      disposed ||
+      gateway.connection.gatewayUrl !== ownerScope ||
+      gateway.snapshot.phase !== "connected" ||
+      !client
+    ) {
       return undefined;
     }
     ownerClient = client;
@@ -243,7 +248,19 @@ export function createThemeCatalog(
   }
 
   return {
+    isUnavailable(id: ThemeName) {
+      return (
+        gateway.connection.gatewayUrl === ownerScope &&
+        id.includes("/") &&
+        snapshot.error === null &&
+        snapshot.themes.length > 0 &&
+        !snapshot.themes.some((theme) => theme.id === id)
+      );
+    },
     snapshot(theme: ThemeName): ThemeCatalogSnapshot {
+      if (gateway.connection.gatewayUrl !== ownerScope) {
+        return { themes: [], error: null };
+      }
       for (const entry of snapshot.themes) {
         ensureDefinition(entry.id);
       }
@@ -266,6 +283,9 @@ export function createThemeCatalog(
       return { ...value, read };
     },
     theme(id: ThemeName) {
+      if (gateway.connection.gatewayUrl !== ownerScope) {
+        return undefined;
+      }
       ensureDefinition(id);
       return definitions.get(id);
     },

@@ -200,6 +200,7 @@ async function loadApplicationConfig(params: {
 export function createApplicationConfigCapability(params: {
   resourceBasePath: string;
   getAuth?: () => ControlUiAuthSource;
+  initialSeamColor?: string | null;
 }) {
   let current = DEFAULT_APPLICATION_CONFIG;
   let authVersion = 0;
@@ -223,7 +224,7 @@ export function createApplicationConfigCapability(params: {
     ? document.documentElement.getAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE)
     : null;
   let loadedAt = Number.NEGATIVE_INFINITY;
-  let seamColor: string | undefined;
+  let seamColor = params.initialSeamColor ?? undefined;
   if (embedded) {
     const parsed: ControlUiBootstrapConfig = JSON.parse(embedded);
     if (

@@ -46,7 +46,10 @@ import {
   resolveRunModelHasVision,
   resolveReplyScheduledToolPolicy,
 } from "./agent-runner-run-params.js";
-import { buildReplyRouteThreadingToolContext } from "./agent-runner-utils.js";
+import {
+  buildReplyRouteThreadingToolContext,
+  resolveSessionReplyMessageId,
+} from "./agent-runner-utils.js";
 import { prepareCliReplyPayload } from "./cli-reply-payload.js";
 import {
   createCompactionNoticePayload,
@@ -92,7 +95,7 @@ export async function runCliFallbackCandidate(
     await deliverCompactionNoticePayload(
       createCompactionNoticePayload({
         phase,
-        currentMessageId: turn.sessionCtx.MessageSidFull ?? turn.sessionCtx.MessageSid,
+        currentMessageId: resolveSessionReplyMessageId(turn.sessionCtx),
         applyReplyToMode: turn.applyReplyToMode,
       }),
       turn.opts?.onBlockReply ?? turn.onCompactionNoticePayload,

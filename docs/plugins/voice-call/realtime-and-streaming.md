@@ -47,13 +47,17 @@ flight. Once an active-call helper accepts a hang-up, cancelling the consult
 does not interrupt that control action. The helper still checks that its bound
 call is active before acting.
 
-Caller transcripts during carrier playback and its 400 ms echo tail require
-detected caller speech or a provider barge-in. This prevents unconfirmed echo
-from becoming a new host caller turn. During opening-greeting playback, caller
-audio and transcripts are withheld and provider barge-in cannot clear the greeting.
-Normal interruption resumes after the greeting response ends and carrier playback
-drains. Before greeting audio starts and on later turns, audio reaches the realtime
-provider, which owns its own speech detection and responses.
+During playback and its 400 ms echo tail, Voice Call accepts caller transcripts
+only after detecting caller speech or a provider interruption. Caller audio
+reaches the provider before the greeting starts. From the first greeting audio
+until playback finishes, Voice Call withholds caller audio and transcripts
+and blocks interruptions.
+
+In OpenAI response mode, Voice Call splits long prepared greetings and
+`voicecall.speak` messages into passages so the audio queue can keep up.
+Each passage waits for the carrier to confirm playback of the previous one.
+Greeting protection includes the gaps between passages. If interruptions are
+enabled, interrupting a later statement discards the rest and keeps the call open.
 
 ### GPT-Live
 

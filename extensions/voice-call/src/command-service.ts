@@ -169,6 +169,7 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
         const realtimeResult = request.rt.webhookServer.speakRealtime(
           request.callId,
           request.message,
+          "statement",
         );
         if (realtimeResult.success) {
           return { success: true };

@@ -64,6 +64,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   sessionId: string;
   expectedSessionId?: string;
   expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
+  expectedRequestedRow?: SessionTranscriptTurnPersistOptions["expectedRequestedRow"];
   sessionKey: string;
   agentId?: string;
   message: string;
@@ -202,6 +203,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
     const turn = await persistSessionTranscriptTurn(scope, {
       ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
       expectedSessionId: params.expectedSessionId,
+      expectedRequestedRow: params.expectedRequestedRow,
       expectedLifecycleRevision: params.expectedLifecycleRevision,
       updateMode: "inline",
       onMessageCommitted: commandMessage

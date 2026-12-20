@@ -266,6 +266,18 @@ CLI backends with `jsonlDialect: "claude-stream-json"` or `"gemini-stream-json"`
 
 For Claude Code, agent turns send OpenClaw's full system prompt as the replacement system prompt; one-shot side completions use `--append-system-prompt-file`. Manual `/compact` resumes with the last turn's exact prompt (`--system-prompt-file`) and tools, so it reads the warm cache; the first compaction after a Gateway restart can miss once. With Claude Code 2.1.98 or newer, bundled `claude-cli` passes `--exclude-dynamic-system-prompt-sections`. One-shot CLI helper runs (such as Active Memory recall) carry the Runtime line in the user turn so repeated runs share the system prompt.
 
+### vLLM and SGLang
+
+Both servers cache repeated prompt prefixes on their own. They report cached
+prompt tokens only when started with `--enable-prompt-tokens-details` (vLLM)
+or `--enable-cache-report` (SGLang); OpenClaw then maps
+`prompt_tokens_details.cached_tokens` to `cacheRead`. Without the flag the
+usage payload has no cache counters, so OpenClaw marks cache telemetry
+unavailable and `cacheRead` stays `0` even when the prefix cache hits. See
+[vLLM](/providers/vllm#report-prompt-cache-hits) and [SGLang](/providers/sglang).
+
+Source: `packages/ai/src/transports/openai-transport-shared.ts` (`parseOpenAICompletionsUsage`).
+
 ### Other providers
 
 If a provider supports none of these modes, `cacheRetention` has no effect.

@@ -33,7 +33,7 @@ if [[ "\${1:-}" == "compose" && "\${2:-}" == "version" ]]; then
 fi
 if [[ "\${1:-}" == "compose" && -n "$fail_match" && "$*" == *"$fail_match"* ]]; then
   echo "$1-fail $*" >>"$log"
-  exit 1
+  exit "\${DOCKER_STUB_FAIL_STATUS:-1}"
 fi
 if [[ "\${1:-}" == "image" && "\${2:-}" == "inspect" ]]; then
   format=""
@@ -169,12 +169,12 @@ function expectOfflineComposePolicy(lines: string[], options: { gatewayStarts?: 
     if (line.includes(" run ")) {
       expect(line).toContain(" run --pull never ");
     }
+    if (line.includes(" up -d ")) {
+      expect(line).toContain(" up -d --pull never --no-build");
+    }
   }
   const gatewayStarts = composeLines.filter(isGatewayStartLine);
   expect(gatewayStarts.length > 0).toBe(options.gatewayStarts !== false);
-  for (const line of gatewayStarts) {
-    expect(line).toContain(" up -d --pull never --no-build");
-  }
 }
 
 async function withUnixSocket<T>(socketPath: string, run: () => Promise<T>): Promise<T> {
@@ -418,6 +418,65 @@ describe("scripts/docker/setup.sh", () => {
       expect(parseEnv(await read(".env"))).toMatchObject({ OPENCLAW_SKIP_ONBOARDING: "1" });
       expectOfflineComposePolicy(lines);
     }
+  });
+
+  it.each([false, true])(
+    "continues Gateway setup when the optional helper fails (offline=%s)",
+    async (offline) => {
+      const { result, lines } = await runLoggedSetup(
+        { DOCKER_STUB_FAIL_MATCH: "openclaw-host-locality" },
+        offline ? ["--offline"] : [],
+      );
+
+      expect(result.status).toBe(0);
+      const starts = lines.filter((line) => line.includes(" up -d "));
+      const policy = offline ? " --pull never --no-build" : "";
+      expect(starts).toEqual([
+        `compose compose -f ${path("docker-compose.yml")} up -d${policy} openclaw-gateway`,
+        `compose-fail compose -f ${path("docker-compose.yml")} up -d${policy} openclaw-host-locality`,
+      ]);
+      expect(result.stderr).toContain("Local HTTP sign-in helper could not start");
+      expect(
+        lines.some((line) =>
+          line.includes("exec -T openclaw-gateway node dist/docker-healthcheck.js"),
+        ),
+      ).toBe(true);
+      expect(
+        lines.some((line) => line.includes("config set agents.defaults.sandbox.mode off")),
+      ).toBe(true);
+      if (offline) {
+        expectOfflineComposePolicy(lines);
+      }
+    },
+  );
+
+  it("continues Gateway setup without starting the helper when socket preparation fails", async () => {
+    const { result, log, lines } = await runLoggedSetup(
+      { DOCKER_STUB_FAIL_MATCH: "dist/docker-host-locality.js --prepare" },
+      ["--offline"],
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("Local HTTP sign-in helper could not start");
+    expect(log).not.toContain("up -d --pull never --no-build openclaw-host-locality");
+    expect(log).toContain("exec -T openclaw-gateway node dist/docker-healthcheck.js");
+    expect(log).toContain("config set agents.defaults.sandbox.mode off");
+    expectOfflineComposePolicy(lines);
+  });
+
+  it("preserves Gateway startup failure status without attempting the optional helper", async () => {
+    const { result, log } = await runLoggedSetup(
+      {
+        DOCKER_STUB_FAIL_MATCH: "up -d --pull never --no-build openclaw-gateway",
+        DOCKER_STUB_FAIL_STATUS: "23",
+      },
+      ["--offline"],
+    );
+
+    expect(result.status).toBe(23);
+    expect(log).toContain("up -d --pull never --no-build openclaw-gateway");
+    expect(log).not.toContain("openclaw-host-locality");
+    expect(log).not.toContain("dist/docker-healthcheck.js");
   });
 
   it.each(["missing", "incompatible-browser"])(
@@ -729,6 +788,11 @@ describe("scripts/docker/setup.sh", () => {
       `compose compose -f ${path("docker-compose.yml")} up -d --pull never --no-build --force-recreate openclaw-gateway`,
     );
     expect(forceRecreateLine).not.toContain("docker-compose.sandbox.yml");
+    const helperStarts = lines.filter(
+      (line) => line.includes(" up -d ") && line.endsWith("openclaw-host-locality"),
+    );
+    expect(helperStarts).toHaveLength(2);
+    expect(helperStarts.every((line) => !line.includes("--force-recreate"))).toBe(true);
     expect(log).toContain(`image inspect openclaw-sandbox:trixie-slim host=unix://${socketPath}`);
     expectOfflineComposePolicy(lines);
     await expectMissingPath(path("docker-compose.sandbox.yml"));
@@ -753,16 +817,33 @@ describe("scripts/docker/setup.sh", () => {
     const compose = await readFile(join(repoRoot, "docker-compose.yml"), "utf8");
     const { services } = parse(compose) as {
       services: Record<
-        "openclaw-gateway" | "openclaw-cli",
+        "openclaw-gateway" | "openclaw-cli" | "openclaw-host-locality",
         {
           environment: Record<string, string>;
           command: string[];
           ports: string[];
-          volumes: string[];
+          volumes: unknown[];
         }
       >;
     };
     const gateway = services["openclaw-gateway"];
+    const helper = services["openclaw-host-locality"];
+    expect(gateway).not.toHaveProperty("depends_on");
+    expect(helper).toMatchObject({
+      network_mode: "host",
+      depends_on: { "openclaw-gateway": { condition: "service_started" } },
+      environment: { OPENCLAW_STATE_DIR: "/home/node/.openclaw" },
+    });
+    expect(helper.volumes).toEqual([
+      {
+        type: "bind",
+        source: "${OPENCLAW_CONFIG_DIR:-${HOME:-/tmp}/.openclaw}/host-locality",
+        target: "/home/node/.openclaw/host-locality",
+        bind: { create_host_path: false },
+      },
+    ]);
+    expect(helper).not.toHaveProperty("profiles");
+    expect(gateway.volumes).toEqual(services["openclaw-cli"].volumes);
     expect(services["openclaw-cli"]).toMatchObject({
       network_mode: "service:openclaw-gateway",
       pid: "service:openclaw-gateway",

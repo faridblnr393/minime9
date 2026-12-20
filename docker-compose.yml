@@ -1,4 +1,30 @@
 services:
+  openclaw-host-locality:
+    image: ${OPENCLAW_IMAGE:-openclaw:local}
+    depends_on:
+      openclaw-gateway:
+        condition: service_started
+    network_mode: host
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      OPENCLAW_STATE_DIR: /home/node/.openclaw
+    volumes:
+      - type: bind
+        source: "${OPENCLAW_CONFIG_DIR:-${HOME:-/tmp}/.openclaw}/host-locality"
+        target: /home/node/.openclaw/host-locality
+        bind:
+          create_host_path: false
+    init: true
+    restart: unless-stopped
+    command: ["node", "dist/docker-host-locality.js"]
+    healthcheck:
+      disable: true
+
   openclaw-gateway:
     image: ${OPENCLAW_IMAGE:-openclaw:local}
     build: .

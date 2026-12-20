@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { resolveDiagnosticProcessEnv, resolveEnvironmentValue } from "./process-env.ts";
 
@@ -7,7 +8,7 @@ const DEFAULT_TIMEOUT_MS = 5_000;
 export const WINDOWS_PROCESS_START_TIMEOUT_MS = 10_000;
 const DEFAULT_WINDOWS_SYSTEM_ROOT = "C:\\Windows";
 declare const SEALED_RUNTIME_BUILD: boolean;
-function readNativeProcessStartTime(pid: number): number | null | undefined {
+function readNativeProcessStartTime(pid: number): number | null | undefined | "access-denied" {
   if (
     process.platform !== "win32" ||
     (typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD)
@@ -17,8 +18,10 @@ function readNativeProcessStartTime(pid: number): number | null | undefined {
   try {
     const identity = readProcessIdentity(pid);
     return identity && !identity.exited ? Math.floor(identity.startTimeMicros / 1000) : null;
-  } catch {
-    return undefined;
+  } catch (error) {
+    return error instanceof ProcSafeError && error.code === "access-denied"
+      ? "access-denied"
+      : undefined;
   }
 }
 
@@ -96,21 +99,13 @@ function parseWindowsProcessStartTime(raw: Buffer | string): number | null {
   return localTimeMs - offsetMs;
 }
 
-export function readWindowsProcessStartTimeSync(
+function readHandleProcessStartTime(
   pid: number,
-  timeoutMs = WINDOWS_PROCESS_START_TIMEOUT_MS,
-  env: NodeJS.ProcessEnv = process.env,
+  deadline: number,
+  env: NodeJS.ProcessEnv,
 ): number | null {
-  if (!Number.isInteger(pid) || pid <= 0 || pid > 0xffff_ffff) {
-    return null;
-  }
-  const deadline = performance.now() + timeoutMs;
-  const nativeStartTime = readNativeProcessStartTime(pid);
-  if (nativeStartTime !== undefined) {
-    return nativeStartTime;
-  }
-  const powershellBudgetMs = Math.ceil(deadline - performance.now());
-  if (powershellBudgetMs <= 0) {
+  const budgetMs = Math.ceil(deadline - performance.now());
+  if (budgetMs <= 0) {
     return null;
   }
   const powershell = spawnSync(
@@ -124,16 +119,20 @@ export function readWindowsProcessStartTimeSync(
     {
       encoding: "utf8",
       env: resolveDiagnosticProcessEnv(env, "win32"),
-      timeout: Math.min(powershellBudgetMs, DEFAULT_TIMEOUT_MS),
+      timeout: Math.min(budgetMs, DEFAULT_TIMEOUT_MS),
       windowsHide: true,
     },
   );
-  if (!powershell.error && powershell.status === 0) {
-    const startTime = parseWindowsProcessStartTime(powershell.stdout);
-    if (startTime !== null) {
-      return startTime;
-    }
-  }
+  return !powershell.error && powershell.status === 0
+    ? parseWindowsProcessStartTime(powershell.stdout)
+    : null;
+}
+
+function readWmiProcessStartTime(
+  pid: number,
+  deadline: number,
+  env: NodeJS.ProcessEnv,
+): number | null {
   const remainingMs = Math.ceil(deadline - performance.now());
   if (remainingMs <= 0) {
     return null;
@@ -174,4 +173,28 @@ export function readWindowsProcessStartTimeSync(
     },
   );
   return !cim.error && cim.status === 0 ? parseWindowsProcessStartTime(cim.stdout) : null;
+}
+
+export function readWindowsProcessStartTimeSync(
+  pid: number,
+  timeoutMs = WINDOWS_PROCESS_START_TIMEOUT_MS,
+  env: NodeJS.ProcessEnv = process.env,
+): number | null {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0xffff_ffff) {
+    return null;
+  }
+  const deadline = performance.now() + timeoutMs;
+  const nativeStartTime = readNativeProcessStartTime(pid);
+  if (nativeStartTime !== undefined && nativeStartTime !== "access-denied") {
+    return nativeStartTime;
+  }
+  if (nativeStartTime === "access-denied" && timeoutMs >= 2 * DEFAULT_TIMEOUT_MS) {
+    return (
+      readWmiProcessStartTime(pid, deadline - DEFAULT_TIMEOUT_MS, env) ??
+      readHandleProcessStartTime(pid, deadline, env)
+    );
+  }
+  return (
+    readHandleProcessStartTime(pid, deadline, env) ?? readWmiProcessStartTime(pid, deadline, env)
+  );
 }

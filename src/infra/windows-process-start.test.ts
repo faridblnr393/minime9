@@ -206,22 +206,105 @@ describe("Windows process start identity", () => {
     });
 
     it("reads the creation time of a process whose handle this account cannot open", () => {
+      mockProcessPlatform("win32");
       identity.mockImplementation(() => {
         throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
       });
       spawn
-        .mockReturnValueOnce({ status: 1, stdout: "" })
         .mockReturnValueOnce({ status: null, error: { code: "ENOENT" }, stdout: Buffer.alloc(0) })
         .mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.4049740Z" });
 
-      expect(readWindowsProcessStartTimeSync(6888, 5000)).toBe(
+      expect(readWindowsProcessStartTimeSync(6888, undefined, { SystemRoot: "D:\\Native" })).toBe(
         Date.parse("2026-11-27T15:12:01.404Z"),
       );
-      expect(spawn).toHaveBeenCalledTimes(3);
-      const cimCommand = spawn.mock.calls[2]?.[1]?.join(" ") ?? "";
+      expect(spawn.mock.calls.map((call) => call[0])).toEqual([wmicPath, shellPath]);
+      expect(spawn.mock.calls.map((call) => call[2].timeout)).toEqual([5000, 5000]);
+      const cimCommand = spawn.mock.calls[1]?.[1]?.join(" ") ?? "";
       expect(cimCommand).toContain("Get-CimInstance Win32_Process -Filter 'ProcessId=6888'");
       expect(cimCommand).toContain('ToString("o"');
       expect(cimCommand).toContain("InvariantCulture");
+    });
+
+    it.each([
+      {
+        name: "CIM spends what WMIC left before the reserve",
+        probes: () => {
+          failAfter(1200);
+          spawn.mockImplementationOnce((_executable, _args, options) => {
+            vi.advanceTimersByTime(options.timeout);
+            return { status: null, error: { code: "ETIMEDOUT" }, stdout: "" };
+          });
+        },
+        executables: [wmicPath, shellPath, shellPath],
+        budgets: [5000, 3800, 5000],
+      },
+      {
+        name: "WMIC hangs until the reserve",
+        probes: () => {
+          spawn.mockImplementationOnce((_executable, _args, options) => {
+            vi.advanceTimersByTime(options.timeout);
+            return { status: null, error: { code: "ETIMEDOUT" }, stdout: Buffer.alloc(0) };
+          });
+        },
+        executables: [wmicPath, shellPath],
+        budgets: [5000, 5000],
+      },
+    ])(
+      "keeps the process handle its full time after a native access-denied when $name",
+      ({ probes, executables, budgets }) => {
+        mockProcessPlatform("win32");
+        identity.mockImplementation(() => {
+          throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
+        });
+        probes();
+        spawn.mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.4049740Z" });
+
+        expect(readWindowsProcessStartTimeSync(6888, undefined, { SystemRoot: "D:\\Native" })).toBe(
+          Date.parse("2026-11-27T15:12:01.404Z"),
+        );
+        expect(spawn.mock.calls.map((call) => call[0])).toEqual(executables);
+        expect(spawn.mock.calls.map((call) => call[2].timeout)).toEqual(budgets);
+        expect(spawn.mock.calls.at(-1)?.[1]?.join(" ")).toContain("GetProcessById(6888)");
+      },
+    );
+
+    it.each([
+      { timeout: 1000, budget: 1000 },
+      { timeout: 9999, budget: 5000 },
+    ])(
+      "asks the process handle first after a native access-denied under a $timeout ms deadline",
+      ({ timeout, budget }) => {
+        mockProcessPlatform("win32");
+        identity.mockImplementation(() => {
+          throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
+        });
+        spawn.mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.4049740Z" });
+
+        expect(readWindowsProcessStartTimeSync(6888, timeout, { SystemRoot: "D:\\Native" })).toBe(
+          Date.parse("2026-11-27T15:12:01.404Z"),
+        );
+        expect(spawn.mock.calls.map((call) => call[0])).toEqual([shellPath]);
+        expect(spawn.mock.calls.map((call) => call[2].timeout)).toEqual([budget]);
+        expect(spawn.mock.calls[0]?.[1]?.join(" ")).toContain("GetProcessById(6888)");
+      },
+    );
+
+    it.each([
+      { name: "helper-unavailable", error: new ProcSafeError("helper-unavailable", "No helper") },
+      { name: "layout-mismatch", error: new ProcSafeError("layout-mismatch", "Unreadable") },
+      { name: "binding failure", error: new Error("native binding unavailable") },
+    ])("still asks the process handle after a native $name", ({ error }) => {
+      mockProcessPlatform("win32");
+      identity.mockImplementation(() => {
+        throw error;
+      });
+      spawn.mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.4049740Z" });
+
+      expect(readWindowsProcessStartTimeSync(6888, undefined, { SystemRoot: "D:\\Native" })).toBe(
+        Date.parse("2026-11-27T15:12:01.404Z"),
+      );
+      expect(spawn.mock.calls.map((call) => call[0])).toEqual([shellPath]);
+      expect(spawn.mock.calls[0]?.[1]?.join(" ")).toContain("GetProcessById(6888)");
     });
 
     it.each([

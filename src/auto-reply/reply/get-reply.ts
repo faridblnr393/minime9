@@ -6,11 +6,15 @@ import {
   resolveAgentWorkspaceDir,
   resolveAgentSkillsFilter,
 } from "../../agents/agent-scope.js";
+import { hasExactConfiguredProviderModel } from "../../agents/configured-provider-model.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
-import { resolveModelRefFromString } from "../../agents/model-selection.js";
+import {
+  resolveModelAliasFromPair,
+  resolveModelRefFromString,
+} from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
@@ -28,17 +32,21 @@ import type { ExtractedFileImage } from "../../media-understanding/extracted-fil
 import { hasStagedMediaFacts, isWorkspaceMediaCandidate } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import {
   isModelSelectionLocked,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
+import { isCompetingSessionControllerWorkActive } from "../../sessions/session-controller.context.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
+import { readSessionFallbackModelAsync } from "../../status/session-fallback-model.js";
 import {
   sessionDeliveryChannel,
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
+import { resolveSelectedAndActiveModel } from "../model-runtime.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
@@ -71,6 +79,7 @@ import {
 import { finalizeInboundContext } from "./inbound-context.js";
 import { hasInboundMedia, hasInboundMediaForUnderstanding } from "./inbound-media.js";
 import { emitPreAgentMessageHooks } from "./message-preprocess-hooks.js";
+import { findSelectedCatalogEntry } from "./model-runtime-normalization.js";
 import { createModelSelectionState, resolveTurnModelSelection } from "./model-selection.js";
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
 import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
@@ -500,6 +509,7 @@ async function resolveReplyFromConfig(
     const replySession = { sessionEntry, sessionStore, sessionKey, storePath };
     const replyContext = { ...workspaceContext, ...replySession };
     const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry);
+    const progressRefresh = isProgressCardRefreshInputProvenance(finalized.InputProvenance);
     const scheduledModel = opts?.scheduledAutomation
       ? await resolveScheduledSessionModelSelection({
           automation: opts.scheduledAutomation,
@@ -643,7 +653,7 @@ async function resolveReplyFromConfig(
       defaultModel,
       primaryProvider,
       primaryModel,
-      sessionModelSelectionLocked,
+      sessionModelSelectionLocked: sessionModelSelectionLocked || progressRefresh,
       hasResolvedTurnModelOverride,
     });
     if (storedModelOverride) {
@@ -668,6 +678,63 @@ async function resolveReplyFromConfig(
     ) {
       provider = producingRunModel.provider;
       model = producingRunModel.model;
+    }
+
+    if (progressRefresh && model) {
+      const snapshot = initialSessionEntry ?? sessionEntry;
+      const notice = normalizeOptionalString(snapshot.fallbackNotice?.selectedModel);
+      const ref = { provider, model };
+      const alias =
+        notice &&
+        storedModelOverride?.routeResolution === "raw" &&
+        !hasExactConfiguredProviderModel({ cfg, ...ref }) &&
+        !findSelectedCatalogEntry({ catalog: preparedModelCatalog?.entries, ...ref })
+          ? resolveModelAliasFromPair({ cfg, agentId, defaultProvider, aliasIndex, ...ref })
+          : null;
+      const selection = {
+        selectedProvider: alias?.provider ?? provider,
+        selectedModel: alias?.model ?? model,
+      };
+      const origin =
+        resolveSessionModelOverrideSource(snapshot) === "auto" &&
+        snapshot.modelOverrideFallbackOriginProvider &&
+        snapshot.modelOverrideFallbackOriginModel
+          ? {
+              selectedProvider: snapshot.modelOverrideFallbackOriginProvider,
+              selectedModel: snapshot.modelOverrideFallbackOriginModel,
+            }
+          : undefined;
+      const lookup =
+        origin && notice === resolveSelectedAndActiveModel(origin).selected.label
+          ? origin
+          : selection;
+      const completed = await readSessionFallbackModelAsync({
+        ...lookup,
+        sessionEntry: snapshot,
+        config: cfg,
+        sessionScope: { agentId, sessionKey, storePath },
+      });
+      const { selected, active } = resolveSelectedAndActiveModel({
+        ...lookup,
+        sessionEntry: completed,
+      });
+      if (
+        snapshot.liveModelSwitchPending ||
+        snapshot.modelFallback?.source === "agent-patch" ||
+        (!completed &&
+          (notice === selected.label ||
+            (snapshot.status === undefined &&
+              sessionEntry.activeWriterRunId &&
+              sessionEntry.activeWriterRunId !== opts?.runId) ||
+            isCompetingSessionControllerWorkActive(storePath, [sessionKey, sessionId], agentId)))
+      ) {
+        return rejectSessionPreparation(new Error("No confirmed model for progress refresh."));
+      }
+      if (completed) {
+        provider = active.provider;
+        model = active.model;
+        hasResolvedTurnModelOverride = true;
+      }
     }
 
     const conversation =

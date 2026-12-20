@@ -17,7 +17,10 @@ import { scheduledNoticeStarts, withScheduledNoticePrompt } from "../../infra/sc
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
-import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isProgressCardRefreshInputProvenance,
+  shouldPreserveUserFacingSessionStateForInputProvenance,
+} from "../../sessions/input-provenance.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
@@ -127,6 +130,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
   const queuedRun = turn.followupRun.run;
+  const progressRefresh = isProgressCardRefreshInputProvenance(queuedRun.inputProvenance);
   const eventExecution = queuedRun.internalEventExecution;
   const beforePrompt =
     eventExecution &&
@@ -166,14 +170,17 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
-        modelSelectionLocked: explicitCli || queuedRun.modelSelectionLocked,
-        context: buildModelResolveContext({
-          run: turn.followupRun.run,
-          replyRoute: turn.followupRun,
-          sessionCtx: turn.sessionCtx,
-          hasRepliedRef: turn.opts?.hasRepliedRef,
-          trigger,
-        }),
+        modelSelectionLocked: progressRefresh || explicitCli || queuedRun.modelSelectionLocked,
+        context: {
+          ...buildModelResolveContext({
+            run: queuedRun,
+            replyRoute: turn.followupRun,
+            sessionCtx: turn.sessionCtx,
+            hasRepliedRef: turn.opts?.hasRepliedRef,
+            trigger,
+          }),
+          ...(progressRefresh ? { inputProvenance: queuedRun.inputProvenance } : {}),
+        },
       },
       selection: {
         ...buildRunEntrySelection(selection, turn.followupRun.run),
@@ -254,7 +261,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         params.state.attemptedRuntimeProvider = provider;
         params.state.attemptedRuntimeModel = model;
         const useCliExecution = runOptions.route.kind === "cli";
-        const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model);
+        const candidateRun = progressRefresh
+          ? { ...effectiveRun, modelSelectionLocked: true }
+          : resolveFallbackCandidateRun(effectiveRun, provider, model);
         bindSourceReplyDeliveryRuntime(candidateRun, sourceReplyDeliveryRuntime);
         const candidateSourceReplyDeliveryMode =
           sourceReplyDeliveryModeOrigin === "runtime_default" && useCliExecution
@@ -362,6 +371,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               model: route.requestedModel,
             };
             if (
+              !progressRefresh &&
               !announcedFallback &&
               !route.selectionChanged &&
               info.phase === "model_call_started" &&

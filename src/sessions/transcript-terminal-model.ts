@@ -1,6 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { projectSessionDisplayMessage } from "../gateway/session-display-projection.js";
+import {
+  isProgressCardRefreshInputProvenance,
+  normalizeInputProvenance,
+} from "./input-provenance.js";
 import { readSessionTranscriptRunId } from "./transcript-events.js";
 
 export type SessionTranscriptTerminalModel = {
@@ -41,13 +45,24 @@ export function readSessionTranscriptTerminalModelFromTail(
   newestContiguousEventCount = events.length,
 ): SessionTranscriptTerminalModel | null {
   const first = events.length - newestContiguousEventCount;
+  let pendingHiddenOutput = false;
   for (let index = events.length - 1; index >= first; index -= 1) {
     const event = events[index]?.event;
     const message = asOptionalRecord(asOptionalRecord(event)?.message);
     if (isSessionTranscriptModelArtifact(message)) {
       continue;
     }
-    return readSessionTranscriptTerminalModel(event);
+    if (message?.display === false) {
+      if (
+        message.role === "user" &&
+        !isProgressCardRefreshInputProvenance(normalizeInputProvenance(message.provenance))
+      ) {
+        return null;
+      }
+      pendingHiddenOutput = message.role !== "user";
+      continue;
+    }
+    return pendingHiddenOutput ? null : readSessionTranscriptTerminalModel(event);
   }
   return null;
 }

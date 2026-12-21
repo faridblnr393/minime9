@@ -189,8 +189,11 @@ export function describeSessionStatusTool(): string {
   ].join(" ");
 }
 
+const DESKTOP_REQUIRED_ACTION_GUIDANCE =
+  "For a manual step on an observed desktop, set requiredAction.desktop.source to that exact host, nodeId, or environmentId. After ready_to_verify, call computer take_control on the same source and freshly verify it; never switch desktops. Use target=gateway for host, target=node plus node for paired nodes, or environmentId for attached environments.";
+
 export function describeRequiredHumanActionTool(callableName: string): string {
-  return `Use ${callableName} with \`requiredAction\` for a necessary step only the user can complete while the run waits, such as signing in. Verify the result before resuming dependent work.`;
+  return `Use ${callableName} with \`requiredAction\` for a necessary step only the user can complete while the run waits, such as signing in. Verify the result before resuming dependent work. ${DESKTOP_REQUIRED_ACTION_GUIDANCE}`;
 }
 
 export function describeAskUserTool(): string {
@@ -198,6 +201,7 @@ export function describeAskUserTool(): string {
     "Use this tool whenever you need an answer from the user to continue or complete their request, or when progress requires an action only they can perform.",
     "Use your judgment and sensible defaults for decisions you can make independently.",
     "The run waits for the user's response before continuing.",
+    DESKTOP_REQUIRED_ACTION_GUIDANCE,
   ].join(" ");
 }
 

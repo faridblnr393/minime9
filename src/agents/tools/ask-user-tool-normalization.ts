@@ -31,6 +31,13 @@ export function normalizeAskUserParams(value: unknown) {
     if (!action.reason.trim() || !action.instructions.trim()) {
       throw new ToolInputError("requiredAction needs a specific blocker and supported manual step");
     }
+    const source = action.desktop?.source;
+    if (
+      (source?.kind === "environment" && !source.environmentId.trim()) ||
+      (source?.kind === "node" && !source.nodeId.trim())
+    ) {
+      throw new ToolInputError("requiredAction desktop needs an exact nonblank source ID");
+    }
     questions.push({
       questionId: "required_action",
       header: "Manual step",
@@ -40,6 +47,7 @@ export function normalizeAskUserParams(value: unknown) {
         ...(action.url ? [action.url] : []),
       ].join("\n\n"),
       ...(action.url ? { url: action.url } : {}),
+      ...(action.desktop ? { desktop: action.desktop } : {}),
       options: [{ label: REQUIRED_ACTION_READY }, { label: REQUIRED_ACTION_STOP }],
       isOther: false,
     });
@@ -156,6 +164,11 @@ export const AskUserToolSchema = Type.Object(
             minLength: 1,
             maxLength: 2000,
             description: "The action the user can take now. Send detailed steps separately first.",
+          }),
+          desktop: Type.Optional({
+            ...QuestionRequestQuestionSchema.properties.desktop,
+            description:
+              "The exact already selected desktop for this required step: host, observed nodeId, or observed environmentId. Opens view-only; the human explicitly takes control. Never guess a target.",
           }),
           url: Type.Optional({
             ...QuestionRequestQuestionSchema.properties.url,

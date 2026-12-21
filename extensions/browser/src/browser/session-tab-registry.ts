@@ -35,7 +35,12 @@ import {
 import { readDurableTabs, resolveVolatile, type DurableTab } from "./session-tab-tracking.js";
 
 export {
+  adoptSessionBrowserTabReplacement,
+  clearSessionBrowserTabSelection,
   filterTrackedSessionBrowserTabs,
+  latestSessionBrowserTab,
+  selectedSessionBrowserTab,
+  selectSessionBrowserTab,
   trackSessionBrowserTab,
   touchSessionBrowserTab,
   untrackSessionBrowserTab,

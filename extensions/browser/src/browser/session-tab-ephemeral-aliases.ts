@@ -1,5 +1,10 @@
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { normalizeTrimmedStringList } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  getOptionalBrowserStateRuntime,
+  type BrowserStateRuntime,
+} from "../browser-runtime-state.js";
+import { getBrowserControlOwner, getBrowserProfileOwner } from "./control-owner.js";
 import { browserSessionTabRouteKey, type BrowserSessionTabRoute } from "./session-tab-route.js";
 
 type AliasIdentity = {
@@ -41,8 +46,18 @@ function createTabAliasIndex<T>(
       }
     }
   };
+  const addEntry = (kind: "alias" | "exact", aliasIdentity: AliasIdentity, target: T) => {
+    const index = mappings(kind);
+    const key = interactionKey(aliasIdentity);
+    const targets = index.get(key) ?? new Map<string, T>();
+    targets.set(keyOf(target), target);
+    index.set(key, targets);
+  };
   return {
     clear,
+    link: (identity: AliasIdentity, alias: string, target: T) => {
+      addEntry("alias", { ...identity, targetId: alias }, target);
+    },
     reset: () => {
       mappings("alias").clear();
       mappings("exact").clear();
@@ -57,19 +72,11 @@ function createTabAliasIndex<T>(
       target: T,
       profileAliases: Array<string | undefined> = [],
     ) => {
-      const targetKey = keyOf(target);
-      clear(targetKey);
-      const add = (kind: "alias" | "exact", aliasIdentity: AliasIdentity) => {
-        const index = mappings(kind);
-        const key = interactionKey(aliasIdentity);
-        const targets = index.get(key) ?? new Map<string, T>();
-        targets.set(targetKey, target);
-        index.set(key, targets);
-      };
+      clear(keyOf(target));
       for (const profile of normalizedAliases(identity.profile, profileAliases)) {
-        add("exact", { ...identity, profile });
+        addEntry("exact", { ...identity, profile }, target);
         for (const targetId of normalizedAliases(identity.targetId, aliases)) {
-          add("alias", { ...identity, profile, targetId });
+          addEntry("alias", { ...identity, profile, targetId }, target);
         }
       }
     },
@@ -89,12 +96,73 @@ const durableAliases = createTabAliasIndex(
   (storageKey: string) => storageKey,
 );
 
+type StableTabIdRecord = {
+  tabId: string;
+  runtime: BrowserStateRuntime | null;
+  controlOwner: object | null;
+  profileOwner: object | null;
+};
+
+const stableTabIds = () =>
+  resolveGlobalMap<string, StableTabIdRecord>(
+    Symbol.for("openclaw.browser.session-tabs.stable-tab-ids"),
+  );
+
+function isHostRoute(route: BrowserSessionTabRoute): boolean {
+  return route.kind === "browser-control" && !route.baseUrl;
+}
+
+function stableTabIdOwners(route: BrowserSessionTabRoute, profile: string | undefined) {
+  return isHostRoute(route)
+    ? {
+        runtime: getOptionalBrowserStateRuntime(),
+        controlOwner: getBrowserControlOwner(),
+        profileOwner: getBrowserProfileOwner(profile),
+      }
+    : { runtime: null, controlOwner: null, profileOwner: null };
+}
+
+export function rememberStableTabId(
+  targetKey: string,
+  tabId: string | undefined,
+  route: BrowserSessionTabRoute,
+  profile: string | undefined,
+): void {
+  if (tabId) {
+    stableTabIds().set(targetKey, { tabId, ...stableTabIdOwners(route, profile) });
+  } else {
+    stableTabIds().delete(targetKey);
+  }
+}
+
+export function readStableTabId(
+  targetKey: string,
+  route: BrowserSessionTabRoute,
+  profile: string | undefined,
+): string | undefined {
+  const record = stableTabIds().get(targetKey);
+  if (!record) {
+    return undefined;
+  }
+  const owners = stableTabIdOwners(route, profile);
+  return record.runtime === owners.runtime &&
+    record.controlOwner === owners.controlOwner &&
+    record.profileOwner === owners.profileOwner
+    ? record.tabId
+    : undefined;
+}
+
+export function clearDurableTabAliases(storageKey: string): void {
+  durableAliases.clear(storageKey);
+  stableTabIds().delete(storageKey);
+}
+
 export const resetDurableTabAliases = durableAliases.reset;
-export const clearDurableTabAliases = durableAliases.clear;
 export const rememberDurableTabAliases = durableAliases.remember;
+export const linkDurableTabAlias = durableAliases.link;
 export const readDurableTabAlias = durableAliases.read;
 
-function volatileAliasTargetKey(target: { sessionKey: string; tabKey: string }): string {
+export function volatileAliasTargetKey(target: { sessionKey: string; tabKey: string }): string {
   return JSON.stringify([target.sessionKey, target.tabKey]);
 }
 
@@ -105,7 +173,32 @@ const volatileAliases = createTabAliasIndex(
 );
 
 export function clearVolatileTabAliases(sessionKey: string, tabKey: string): void {
-  volatileAliases.clear(volatileAliasTargetKey({ sessionKey, tabKey }));
+  const targetKey = volatileAliasTargetKey({ sessionKey, tabKey });
+  volatileAliases.clear(targetKey);
+  stableTabIds().delete(targetKey);
+}
+
+export function linkVolatileTabAlias(identity: AliasIdentity, alias: string, tabKey: string): void {
+  volatileAliases.link(identity, alias, { sessionKey: identity.sessionKey, tabKey });
+}
+
+type SelectionOwner = Omit<AliasIdentity, "targetId">;
+
+const sessionSelections = () =>
+  resolveGlobalMap<string, string>(Symbol.for("openclaw.browser.session-tabs.selections"));
+
+const selectionKey = (owner: SelectionOwner) => interactionKey({ ...owner, targetId: "" });
+
+export function rememberSessionSelection(owner: SelectionOwner, targetId: string): void {
+  sessionSelections().set(selectionKey(owner), targetId);
+}
+
+export function readSessionSelection(owner: SelectionOwner): string | undefined {
+  return sessionSelections().get(selectionKey(owner));
+}
+
+export function forgetSessionSelection(owner: SelectionOwner): void {
+  sessionSelections().delete(selectionKey(owner));
 }
 
 export function rememberVolatileTabAliases(

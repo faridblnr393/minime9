@@ -53,6 +53,11 @@ import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
 import { completedPageReads, withBrowserRequestScope } from "./browser/request-scope.js";
 import {
+  adoptSessionBrowserTabReplacement,
+  clearSessionBrowserTabSelection,
+  latestSessionBrowserTab,
+  selectedSessionBrowserTab,
+  selectSessionBrowserTab,
   touchSessionBrowserTab,
   trackSessionBrowserTab,
   untrackSessionBrowserTab,
@@ -369,6 +374,11 @@ export function createBrowserTool(
             signal,
             opts,
             sessionTabs: {
+              latest: async () => undefined,
+              selected: () => undefined,
+              select: () => {},
+              deselect: () => {},
+              adoptReplacement: () => {},
               touch: async () => {},
               untrack: async () => {},
               trackOpened: async () => {
@@ -500,6 +510,7 @@ export function createBrowserTool(
         }
       }
       const sessionTabs = createBrowserToolSessionTabs({
+        durableTargetIdIsActionId: !isUserBrowserProfile,
         agentId: opts?.agentId,
         sessionKey: opts?.agentSessionKey,
         requestedProfile: profile,
@@ -511,7 +522,16 @@ export function createBrowserTool(
           return route?.status === "resolved" ? route.profile : undefined;
         },
         isHostFallbackActive: proxyRequest?.isHostFallbackActive,
-        registry: { touchSessionBrowserTab, trackSessionBrowserTab, untrackSessionBrowserTab },
+        registry: {
+          touchSessionBrowserTab,
+          trackSessionBrowserTab,
+          untrackSessionBrowserTab,
+          latestSessionBrowserTab,
+          selectedSessionBrowserTab,
+          selectSessionBrowserTab,
+          clearSessionBrowserTabSelection,
+          adoptSessionBrowserTabReplacement,
+        },
       });
       if (isBrowserLifecycleAction(action)) {
         switch (action) {

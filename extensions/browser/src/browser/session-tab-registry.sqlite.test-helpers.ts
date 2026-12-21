@@ -56,6 +56,24 @@ export type RegistryModule = {
   trackSessionBrowserTab(params: TabIdentity & { now?: number }): Promise<DurableTab | undefined>;
   touchSessionBrowserTab(params: TabIdentity & { now?: number }): Promise<void>;
   untrackSessionBrowserTab(params: TabIdentity): Promise<void>;
+  latestSessionBrowserTab(
+    params: Pick<TabIdentity, "sessionKey" | "route" | "profile">,
+  ): Promise<{ targetId: string; stableTabId?: string } | undefined>;
+  selectedSessionBrowserTab(
+    params: Pick<TabIdentity, "sessionKey" | "route" | "profile">,
+  ): string | undefined;
+  selectSessionBrowserTab(
+    params: Pick<TabIdentity, "sessionKey" | "route" | "profile"> & { targetId: string },
+  ): void;
+  clearSessionBrowserTabSelection(
+    params: Pick<TabIdentity, "sessionKey" | "route" | "profile">,
+  ): void;
+  adoptSessionBrowserTabReplacement(
+    params: Pick<TabIdentity, "sessionKey" | "route" | "profile"> & {
+      targetId: string;
+      replacementTargetId: string;
+    },
+  ): void;
   closeTrackedBrowserTabsForSessions(
     params: CleanupParams & { sessionKeys: Array<string | undefined>; now?: number },
   ): Promise<number>;

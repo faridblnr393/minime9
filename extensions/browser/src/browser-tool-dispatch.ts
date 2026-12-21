@@ -59,6 +59,7 @@ import {
   DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
   DEFAULT_AI_SNAPSHOT_MAX_CHARS,
 } from "./browser/constants.js";
+import { BrowserTabNotFoundError } from "./browser/errors.js";
 import { parseBrowserNavigationUrl } from "./browser/navigation-guard.js";
 import { resolveExistingUploadPaths } from "./browser/paths.js";
 
@@ -169,7 +170,141 @@ function readTargetUrlParam(params: Record<string, unknown>) {
   return targetUrl;
 }
 
-export async function executeBrowserTabAction(context: {
+const SESSION_IMPLICIT_TARGET_ACTIONS = new Set([
+  "close",
+  "snapshot",
+  "screenshot",
+  "navigate",
+  "console",
+  "judge",
+  "requests",
+  "errors",
+  "text",
+  "emulate",
+  "pdf",
+  "download",
+  "waitfordownload",
+  "upload",
+  "dialog",
+  "act",
+]);
+
+function usesExistingSessionDriver(context: {
+  proxyRequest: BrowserProxyRequest | null;
+  isUserBrowserProfile: boolean;
+}): boolean {
+  if (!context.proxyRequest) {
+    return context.isUserBrowserProfile;
+  }
+  const route = context.proxyRequest.route();
+  return route?.status === "resolved" && route.driver === "existing-session";
+}
+
+function readExplicitTargetId(context: {
+  action: string;
+  params: Record<string, unknown>;
+  actRequest?: { targetId?: string };
+}): string | undefined {
+  return normalizeOptionalString(
+    context.action === "act" ? context.actRequest?.targetId : context.params.targetId,
+  );
+}
+
+async function readSessionImplicitTargetId(context: {
+  action: string;
+  params: Record<string, unknown>;
+  actRequest?: { targetId?: string };
+  boundTargetId?: string;
+  baseUrl?: string;
+  profile?: string;
+  proxyRequest: BrowserProxyRequest | null;
+  isUserBrowserProfile: boolean;
+  toolTimeoutMs?: number;
+  signal?: AbortSignal;
+  sessionTabs: {
+    latest: () => Promise<{ targetId: string; stableTabId?: string } | undefined>;
+    selected: () => string | undefined;
+    deselect: () => void;
+    adoptReplacement: (targetId: string, replacementTargetId: string) => void;
+  };
+}): Promise<string | undefined> {
+  if (
+    !SESSION_IMPLICIT_TARGET_ACTIONS.has(context.action) ||
+    context.boundTargetId ||
+    usesExistingSessionDriver(context)
+  ) {
+    return undefined;
+  }
+  if (readExplicitTargetId(context)) {
+    return undefined;
+  }
+  const selectedTargetId = context.sessionTabs.selected();
+  const tracked = await context.sessionTabs.latest();
+  if (!selectedTargetId && !tracked) {
+    return undefined;
+  }
+  const live = await browserTabs(context.proxyRequest ?? context.baseUrl, {
+    profile: context.profile,
+    timeoutMs: context.toolTimeoutMs,
+    signal: context.signal,
+  });
+  if (selectedTargetId) {
+    if (live.tabs.some((tab) => tab.targetId === selectedTargetId)) {
+      return selectedTargetId;
+    }
+    context.sessionTabs.deselect();
+  }
+  if (!tracked) {
+    return undefined;
+  }
+  if (live.tabs.some((tab) => tab.targetId === tracked.targetId)) {
+    return tracked.targetId;
+  }
+  const replacements = tracked.stableTabId
+    ? live.tabs.filter((tab) => tab.tabId === tracked.stableTabId)
+    : [];
+  const [replacement] = replacements;
+  if (replacements.length === 1 && replacement) {
+    context.sessionTabs.adoptReplacement(tracked.targetId, replacement.targetId);
+    return replacement.targetId;
+  }
+  throw new BrowserTabNotFoundError({ input: tracked.targetId });
+}
+
+export async function executeBrowserTabAction(
+  context: Parameters<typeof runBrowserTabAction>[0],
+): Promise<AgentToolResult<unknown>> {
+  const explicitTargetId = readExplicitTargetId(context);
+  if (
+    !explicitTargetId ||
+    context.action === "close" ||
+    !SESSION_IMPLICIT_TARGET_ACTIONS.has(context.action) ||
+    context.boundTargetId ||
+    usesExistingSessionDriver(context)
+  ) {
+    return await runBrowserTabAction(context);
+  }
+  const { sessionTabs } = context;
+  const previousSelection = sessionTabs.selected();
+  sessionTabs.select(explicitTargetId);
+  try {
+    const result = await runBrowserTabAction(context);
+    const resolvedTargetId = normalizeOptionalString(asNullableRecord(result.details)?.targetId);
+    if (resolvedTargetId && resolvedTargetId !== explicitTargetId) {
+      sessionTabs.select(resolvedTargetId);
+    }
+    return result;
+  } catch (err) {
+    if (previousSelection) {
+      sessionTabs.select(previousSelection);
+    } else {
+      sessionTabs.deselect();
+    }
+    throw err;
+  }
+}
+
+async function runBrowserTabAction(context: {
   getConfig?: () => OpenClawConfig;
   action: string;
   actRequest?: Parameters<typeof browserAct>[1];
@@ -193,7 +328,6 @@ export async function executeBrowserTabAction(context: {
   const {
     getConfig,
     action,
-    params,
     baseUrl,
     profile,
     proxyRequest,
@@ -206,6 +340,14 @@ export async function executeBrowserTabAction(context: {
     signal,
     opts,
   } = context;
+  const sessionTargetId = await readSessionImplicitTargetId(context);
+  const params = sessionTargetId
+    ? { ...context.params, targetId: sessionTargetId }
+    : context.params;
+  const actRequest =
+    sessionTargetId && context.actRequest
+      ? { ...context.actRequest, targetId: sessionTargetId }
+      : context.actRequest;
   const touchTab = async (targetId: string | undefined) => {
     await sessionTabs.touch(targetId);
     await context.onTabActivity(targetId);
@@ -552,7 +694,9 @@ export async function executeBrowserTabAction(context: {
         required: true,
       });
       const result = await browserFocusTab(target, targetId, clientOptions);
-      return await trackedTabResult(result, targetId);
+      const tracked = await trackedTabResult(result, targetId);
+      sessionTabs.select(readStringValue(result.targetId) ?? targetId);
+      return tracked;
     }
     case "close": {
       const targetId = readStringParam(params, "targetId");
@@ -686,7 +830,7 @@ export async function executeBrowserTabAction(context: {
       );
     }
     case "act": {
-      const request = context.actRequest;
+      const request = actRequest;
       if (!request) {
         throw new Error("request required");
       }

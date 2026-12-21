@@ -1106,6 +1106,17 @@ async function runTuiUnlocked(
       tui.requestRender();
       return sendInitialMessage({ history });
     },
+    onHistoryLoaded: () => {
+      if (state.connectionStatus.startsWith("session history unavailable")) {
+        setConnectionStatus(readyStatus, 4000);
+      }
+    },
+    onHistoryRetrying: () => {
+      setConnectionStatus("session history unavailable — retrying");
+    },
+    onHistoryRetryFailed: () => {
+      setConnectionStatus("session history unavailable");
+    },
   });
   const {
     refreshAgents,
@@ -1114,6 +1125,7 @@ async function runTuiUnlocked(
     applySessionInfoFromPatch,
     applySessionMutationResult,
     loadHistory: loadHistorySnapshot,
+    cancelHistoryRetry,
     setSession,
     abortActive,
   } = sessionActions;
@@ -1122,6 +1134,7 @@ async function runTuiUnlocked(
     const reconcileMembership = captureHistoryRunMembership();
     const result = await loadHistorySnapshot({
       preserveBtw: reason !== undefined,
+      retry: () => loadHistory(reason),
     });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
@@ -1484,6 +1497,7 @@ async function runTuiUnlocked(
       if (reconnected) {
         reconnectStreamingWatchdog();
       }
+      let historyResult: Awaited<ReturnType<typeof loadHistory>> | undefined;
       for (const initialize of [
         refreshAgents,
         () => sessionRestore.restore(connectedGeneration, sessionActions.applySessionSelection),
@@ -1494,7 +1508,9 @@ async function runTuiUnlocked(
           return refreshQuestions();
         },
         () => refreshPendingPrompts(isCurrent),
-        () => loadHistory(reconnected ? "reconnect" : undefined),
+        async () => {
+          historyResult = await loadHistory(reconnected ? "reconnect" : undefined);
+        },
       ]) {
         await initialize();
         if (!isCurrent()) {
@@ -1506,10 +1522,23 @@ async function runTuiUnlocked(
       if (reconnected) {
         addConnectionNotice("gateway reconnected after transport loss");
       }
-      setConnectionStatus(
-        isLocalMode ? "local ready" : reconnected ? "gateway reconnected" : "gateway connected",
-        4000,
-      );
+      if (historyResult && !historyResult.loaded && !state.historyLoaded) {
+        if (
+          !historyResult.superseded ||
+          !state.connectionStatus.startsWith("session history unavailable")
+        ) {
+          setConnectionStatus(
+            historyResult.retrying
+              ? "session history unavailable — retrying"
+              : "session history unavailable",
+          );
+        }
+      } else {
+        setConnectionStatus(
+          isLocalMode ? "local ready" : reconnected ? "gateway reconnected" : "gateway connected",
+          4000,
+        );
+      }
       tui.requestRender();
       scheduleDynamicSlashCommandsRefresh();
       if (!sessionRestore.pending) {
@@ -1541,6 +1570,7 @@ async function runTuiUnlocked(
       chatLog.retireAssistantDisplay(runId, text);
     }
     state.historyLoaded = false;
+    cancelHistoryRetry();
     dynamicSlashCommands = [];
     dynamicSlashCommandsKey = null;
     dynamicSlashCommandsInFlightKey = null;

@@ -129,7 +129,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         chatLog.addSystem(`session change in progress; wait for /${admission.command} to finish`);
         break;
       default:
-        chatLog.addSystem(tuiSessionActionBlockedMessage(admission, opts.local === true));
+        chatLog.addSystem(
+          tuiSessionActionBlockedMessage(admission, opts.local === true, state.currentSessionKey),
+        );
         if (admission.reason === "disconnected") {
           setActivityStatus("disconnected");
         }

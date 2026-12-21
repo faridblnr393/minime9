@@ -107,28 +107,29 @@ function isToolPreamble(message: unknown, runId: string) {
   return resolveMessageRole(message) === "toolResult" && !hasTerminalRunOutcome(message, runId);
 }
 
+export function isSavedStreamReply({ identity, message }: SessionProjectionEntry, runId: string) {
+  return (
+    identity?.role === "assistant" &&
+    identity.runId === runId &&
+    !identity.isImported &&
+    (identity.id !== null || identity.sequence !== null) &&
+    resolveAssistantReplyPhase(message) !== "commentary"
+  );
+}
+
 export function pendingStreamReply(
   entries: readonly SessionProjectionEntry[],
   runId: string,
   prefix: string | null,
 ): { prefix: string | null } | null {
-  const latest = entries.findLast(
-    ({ identity, message }) =>
-      identity?.role === "assistant" &&
-      identity.runId === runId &&
-      !identity.isImported &&
-      (identity.id !== null || identity.sequence !== null) &&
-      resolveAssistantReplyPhase(message) !== "commentary",
-  );
+  const latest = entries.findLast((entry) => isSavedStreamReply(entry, runId));
   if (!latest) {
     return { prefix };
   }
   const saved = extractText(latest.message);
-  if (isToolPreamble(latest.message, runId)) {
-    return { prefix: prefix ?? saved };
-  }
-  return saved && prefix?.includes(saved) && !hasTerminalRunOutcome(latest.message, runId)
-    ? { prefix }
+  return isToolPreamble(latest.message, runId) ||
+    (saved && prefix?.includes(saved) && !hasTerminalRunOutcome(latest.message, runId))
+    ? { prefix: prefix ?? saved }
     : null;
 }
 
@@ -154,8 +155,7 @@ export function appendTerminalAssistantMessage(
     }
   }
   const savedPreamble = options && isToolPreamble(message, options.persistedRunId);
-  const savedAnswer =
-    options && !savedPreamble && resolveAssistantReplyPhase(message) !== "commentary";
+  const replacesCurrent = !savedPreamble && resolveAssistantReplyPhase(message) !== "commentary";
   const terminalText = extractText(projectSessionTerminalReplyMessage(message))?.trim() ?? "";
   const retained = messages.slice(0, interval.start);
   let insertion: number | undefined;
@@ -178,7 +178,7 @@ export function appendTerminalAssistantMessage(
     ) {
       const text = extractText(existing)?.trim();
       if (fallback.source === "current") {
-        if (savedAnswer) {
+        if (replacesCurrent && terminalRunId && fallback.runId === terminalRunId) {
           insertion ??= retained.length;
           continue;
         }

@@ -137,6 +137,69 @@ async function waitForConfigPatch(
 }
 
 suite.define(() => {
+  it("brings the cloud profile editor into focus and returns to its button on Cancel", async () => {
+    await suite.withPage(
+      { ...editorPageOptions, hasTouch: true, viewport: { width: 390, height: 844 } },
+      async ({ page }) => {
+        const profiles = Object.fromEntries(
+          ["build", "docs", "linux", "preview", "release", "windows"].map((id) => [
+            id,
+            configuredCloudWorkerProfile(),
+          ]),
+        );
+        const gateway = await workerGateway(page, "ready", profilesConfig(profiles));
+        await page.goto(`${suite.server.baseUrl}settings/cloud-workers`);
+        await page.locator(".settings-disclosure > summary").tap();
+        for (const [action, field] of [
+          ["Edit: build", "Crabbox backend"],
+          ["Add profile", "Profile ID"],
+        ] as const) {
+          const opener = exactButton(page, action);
+          await opener.tap();
+          const input = page.getByRole("textbox", { name: field, exact: true });
+          await expect
+            .poll(() =>
+              input.evaluate((element) => {
+                const bounds = element.getBoundingClientRect();
+                return (
+                  element === document.activeElement &&
+                  bounds.top >= 0 &&
+                  bounds.bottom <= innerHeight
+                );
+              }),
+            )
+            .toBe(true);
+          const cancel = exactButton(page, "Cancel");
+          const cancelAndCheckFocus = async () => {
+            await cancel.tap();
+            await expect
+              .poll(() => opener.evaluate((button) => button === document.activeElement))
+              .toBe(true);
+          };
+          await cancelAndCheckFocus();
+
+          await opener.tap();
+          if (action === "Add profile") {
+            await fillForm(page, [
+              [input, "staging"],
+              [page.getByLabel("Crabbox backend"), "aws"],
+              [page.getByLabel("Device class", { exact: true }), "standard"],
+            ]);
+          } else {
+            await page.getByLabel("Max lifetime").fill("10h");
+          }
+          const after = await gateway.deferNext("config.patch");
+          await exactButton(page, "Save").tap();
+          await gateway.waitForRequest("config.patch", { after });
+          await expect.poll(() => cancel.isDisabled()).toBe(true);
+          await gateway.rejectDeferred("config.patch", { message: "Profile save failed" });
+          await page.getByRole("alert").filter({ hasText: "Profile save failed" }).waitFor();
+          await cancelAndCheckFocus();
+        }
+      },
+    );
+  });
+
   it("does not report missing cloud profiles while their config is pending", async () => {
     await suite.withPage(editorPageOptions, async ({ page }) => {
       const config = profilesConfig({ "build-fleet": configuredCloudWorkerProfile() });

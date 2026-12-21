@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { normalizeTypeBoxValidationErrors } from "@openclaw/normalization-core/json-schema";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ok } from "@openclaw/normalization-core/result";
+import { Errors } from "typebox/schema";
 import { Value } from "typebox/value";
 import {
   ErrorCodes,
@@ -15,7 +18,7 @@ import {
   validateSessionGitHubStatusParams,
   validateSessionGitHubConfirmParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import type { SessionGitHubOptionsResult } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { SessionGitHubCreateIssueParamsSchema, type SessionGitHubOptionsResult } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { GitHubIdentityError } from "../../agents/github-read-identity.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -74,7 +77,10 @@ const validateGitHubAction: Validator<SessionGitHubMethodParams<"sessions.github
   params,
 ): params is SessionGitHubMethodParams<"sessions.github.action"> => {
   const valid = validateSessionGitHubActionParams(params);
-  validateGitHubAction.errors = validateSessionGitHubActionParams.errors;
+  validateGitHubAction.errors =
+    !valid && isRecord(params) && params.action === "create_issue"
+      ? normalizeTypeBoxValidationErrors(Errors(SessionGitHubCreateIssueParamsSchema, params)[1])
+      : validateSessionGitHubActionParams.errors;
   return (
     valid ||
     (getGatewayToolCallerIdentity() !== undefined &&

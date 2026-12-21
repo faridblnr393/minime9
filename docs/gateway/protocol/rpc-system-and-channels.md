@@ -52,7 +52,7 @@ These methods require operator read authority.
 - `channels.status` returns built-in + bundled channel/plugin status summaries.
 - `channels.start` (`operator.admin`) starts one channel account without re-authenticating. Params `{ channel, accountId? }`; omitted `accountId` selects the default account. Responds `{ channel, accountId, started, outcome }`. `started` is true only when the runtime reports `running: true`; it is not a connectivity check. `outcome` is `{ status: "handed-off" }`, `{ status: "retry", reason }`, or `{ status: "skipped", reason }`. It overrides automatic-start suppression. See [Per-account recovery](/cli/channels#per-account-recovery-non-destructive).
 - `channels.stop` (`operator.admin`) stops one channel account and keeps its credentials. Same params. Responds `{ channel, accountId, stopped }`.
-- `channels.logout` logs out a specific channel/account where the channel supports it.
+- `channels.logout` logs out a specific channel/account where the channel supports it. Same params. An empty or whitespace-only `accountId` is rejected with `INVALID_REQUEST`; omit it to log out the default account.
 - `web.login.start` starts a QR/web login flow. Optional params `{ channel, accountId, force, timeoutMs, verbose }`.
   - Omitting `channel` selects the first loaded QR-capable provider (legacy behavior).
   - `accountId` is required when the channel has more than one configured account; otherwise the error lists the valid IDs.

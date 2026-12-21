@@ -745,6 +745,15 @@ default image-understanding model:
 
   </Accordion>
 
+  <Accordion title="CPU threads in containers">
+    llmman sets each `llama-server`'s `--threads` to the CPUs its cgroup quota or affinity mask allows (half of them above 8) and logs it (`--threads 2` under a 2-CPU quota).
+
+    `LLAMA_ARG_THREADS` in the daemon's environment replaces that, and a request's thread count wins over both; keep either within the quota. On the native Ollama route, `params.num_thread` is applied as given, and llmman 0.1.777 and later warns when it exceeds the quota.
+
+    Threads apply only when a model loads, so after changing `num_thread` run `llmman stop <model>` and retry.
+
+  </Accordion>
+
   <Accordion title="Memory embeddings">
     llmman serves `/v1/embeddings` for GGUF embedding models:
 

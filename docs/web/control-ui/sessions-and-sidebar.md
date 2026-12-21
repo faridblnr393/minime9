@@ -81,7 +81,8 @@ Context Menu key, then choose **Move up**, **Move down**, or **Unpin**. Unpinnin
 removes only the shortcut. Use each destination's pin button in **Pages** to add or
 remove it. A pin does not grant access. Unavailable shortcuts keep their saved
 position and stay hidden. A shortcut whose title has not loaded is labeled **Open
-session**; a missing one shows **Session not found**.
+session**; a missing one shows **Session not found**. Deleting a session removes
+its pins and shortcuts for everyone.
 
 **Pin session** keeps a row in the **Pinned** section at the top of Sessions. Drag
 rows to change pin order. Sidebar pins and rail shortcuts are independent.

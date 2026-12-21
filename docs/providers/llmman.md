@@ -178,6 +178,22 @@ llmman pull qwen3.5:9b
 openclaw models list --provider llmman
 ```
 
+### Find a model that fits this machine
+
+`llmman search` (0.1.509 and newer) shows each model's `FIT`: the share of this machine's GPU memory, or RAM with no GPU, that its default download takes.
+
+```bash
+llmman search qwen3 -n 1
+```
+
+```text
+NAME                                 PULLS    LIKES    UPDATED         FIT
+docker.io/ai/qwen3                   1.1M     226      4 months ago    16%
+hf.co/Qwen/Qwen3-4B-Instruct-2507    13.1M    1104     1 year ago      25%
+```
+
+Green is up to 60%, yellow up to 90%, red above, and `-` is unknown. `FIT` counts weights only, so leave room for the KV cache at your `LLMMAN_CONTEXT_LENGTH`.
+
 ### Pull a model from the Control UI
 
 Administrators can pull models from **Settings > Models** → **Pull a model**. The

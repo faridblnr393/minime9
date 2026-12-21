@@ -452,6 +452,7 @@ export function createChatSendReplyDispatch(params: {
         }
         rewritten = await rewriteAssistantTranscriptMessageByIdempotencyKey({
           content: persistedContentForAppend,
+          responsePrefix: payloadMetadata?.responsePrefix,
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           idempotencyKey: ownedTranscriptIdempotencyKey,
@@ -468,6 +469,7 @@ export function createChatSendReplyDispatch(params: {
         const exactRewrite = await settleBoundCommittedMedia({
           messageId: assistantTranscriptMessageId,
           content: persistedContentForAppend,
+          responsePrefix: payloadMetadata?.responsePrefix,
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           mediaUrls: sourceMediaUrls,
@@ -492,6 +494,7 @@ export function createChatSendReplyDispatch(params: {
           afterSeq: assistantTranscriptRewriteState.afterSeq,
           assistantMessageIndex,
           content: persistedContentForAppend,
+          responsePrefix: payloadMetadata?.responsePrefix,
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           expectedGeneration: assistantTranscriptRewriteState.generation,

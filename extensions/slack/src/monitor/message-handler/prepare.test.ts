@@ -1365,6 +1365,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     { mpim: false, history: "answered-window", threadNumber: 660 },
     { mpim: false, history: "no-usable-history", threadNumber: 670 },
     { mpim: false, history: "unchanged-window", threadNumber: 680 },
+    { mpim: false, history: "bot-root", threadNumber: 690 },
   ])(
     "prepares $history context before session reuse is decided (MPIM: $mpim)",
     async ({ mpim, history: historyKind, threadNumber }) => {
@@ -1393,9 +1394,12 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
               },
             },
       );
-      const rootText = mpim
-        ? "starter from mpim"
-        : Array.from({ length: 20 }, (_, i) => `<@U${100 + i}>`).join(" ");
+      const botRoot = historyKind === "bot-root";
+      const rootText = botRoot
+        ? "Confirmed Saturday 12:30pm meeting with Alice"
+        : mpim
+          ? "starter from mpim"
+          : Array.from({ length: 20 }, (_, i) => `<@U${100 + i}>`).join(" ");
       const richReply = historyKind === "rich-preview" ? `  ${"x".repeat(198)}STOP!` : undefined;
       const followUpText = richReply?.trim() ?? (mpim ? "mpim follow-up" : "ask <@U2>");
       const second =
@@ -1405,7 +1409,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       const firstId = `${threadNumber}.800`;
       const hasUnseenReply = historyKind === "unseen" || historyKind === "rich-preview";
       if (!mpim && historyKind !== "unchanged-window") {
-        const storedText = richReply?.trim() ?? "ask <@U2> (Alice)";
+        const storedText = botRoot
+          ? "unrelated DM exchange"
+          : (richReply?.trim() ?? "ask <@U2> (Alice)");
         const target = {
           agentId: "main",
           sessionId: "existing-dm-session",
@@ -1421,7 +1427,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             __openclaw: {
               transport: {
                 channel: "slack",
-                messageId: second?.ts ?? firstId,
+                messageId: botRoot ? `${threadNumber}.950` : (second?.ts ?? firstId),
                 ...(second && { messageIds: [firstId, second.ts] }),
               },
             },
@@ -1438,7 +1444,11 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         });
       }
       const sender = mpim ? "U5" : "U1";
-      const root = { text: rootText, user: sender, ts: rootTs };
+      const root = {
+        text: rootText,
+        ...(botRoot ? { bot_id: "B1" } : { user: sender }),
+        ts: rootTs,
+      };
       const replies = vi
         .fn()
         .mockResolvedValueOnce({ messages: [root] })
@@ -1483,7 +1493,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         name: mpim ? (id === "U4" ? "Evan" : "Owner") : "Alice",
       });
       const account = createThreadAccount();
-      if (historyKind === "answered-window" || historyKind === "no-usable-history") {
+      if (historyKind === "answered-window" || historyKind === "no-usable-history" || botRoot) {
         account.config.thread = { ...account.config.thread, initialHistoryLimit: 2 };
       }
       const prepared = await prepareInbound(
@@ -1530,11 +1540,99 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           expect(reused.body).toContain(rootText);
           expect(reused.body).toContain("unseen discussion");
           expect(reused.body).not.toContain(followUpText);
-        } else if (historyKind === "no-usable-history" || historyKind === "unchanged-window") {
+        } else if (
+          historyKind === "no-usable-history" ||
+          historyKind === "unchanged-window" ||
+          botRoot
+        ) {
           expect(payload).not.toHaveProperty("ThreadHistoryBodyForReusedSession");
         }
       }
       expect(replies).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["assistant", "captured context"] as const)(
+    "omits an available bot root across answered DM replies (%s)",
+    async (source) => {
+      const { storePath } = storeFixture.makeTmpStorePath();
+      const now = Date.now();
+      const root = {
+        text: 'Confirmed "Saturday"\n12:30pm with Alice',
+        bot_id: "B1",
+        ts: ((now - 1_000) / 1_000).toFixed(6),
+      };
+      const target = {
+        agentId: "main",
+        sessionId: "available-root-session",
+        sessionKey: "agent:main:main",
+        storePath,
+      };
+      await seedSessionEntries(storePath, {
+        [target.sessionKey]: {
+          sessionId: target.sessionId,
+          sessionStartedAt: now - 2_000,
+          updatedAt: now,
+          lastInteractionAt: now,
+        },
+      });
+      await appendSessionTranscriptMessageByIdentity({
+        ...target,
+        message:
+          source === "assistant"
+            ? { role: "assistant", content: root.text, stopReason: "stop" }
+            : {
+                role: "user",
+                content: "Earlier correction",
+                __openclaw: {
+                  modelPromptProjection: { version: 1, text: JSON.stringify(root.text) },
+                },
+              },
+      });
+      await appendSessionTranscriptMessageByIdentity({
+        ...target,
+        message: { role: "assistant", content: "Unrelated answer", stopReason: "stop" },
+      });
+      const replies = vi.fn();
+      const ctx = createInboundSlackCtx({
+        cfg: slackConfig({}, { session: { store: storePath } }),
+        appClient: { conversations: { replies } } as unknown as App["client"],
+      });
+      setRuntimeConfigSnapshot(ctx.cfg);
+      const history: Array<{ text: string; ts: string; bot_id?: string; user?: string }> = [root];
+      for (const [index, text] of ["Change that to Sunday", "Keep the same time"].entries()) {
+        const ts = ((now + index * 1_000) / 1_000).toFixed(6);
+        history.push({ text, ts, user: "U1" });
+        replies
+          .mockResolvedValueOnce(slackReply([root]))
+          .mockResolvedValueOnce(slackReply([...history]));
+        const prepared = await prepareInbound(ctx, { text, ts, thread_ts: root.ts });
+        assert(prepared);
+        expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
+        expect.soft(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
+          sessionKey: target.sessionKey,
+          body: "",
+        });
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "user",
+            content: text,
+            timestamp: now + index * 1_000,
+            __openclaw: { transport: { channel: "slack", messageId: ts } },
+          },
+        });
+        const answer = index === 0 ? "Changed to Sunday" : "Time retained";
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: { role: "assistant", content: answer, stopReason: "stop" },
+        });
+        history.push({
+          text: answer,
+          ts: ((now + index * 1_000 + 1) / 1_000).toFixed(6),
+          bot_id: "B1",
+        });
+      }
     },
   );
 

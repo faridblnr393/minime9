@@ -31,7 +31,7 @@ import {
   emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
   isSubagentSessionKey,
-  resolveBootstrapContextForRun,
+  prepareAgentWorkspaceContext,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
   resolveCompactionTimeoutMs,
@@ -1030,7 +1030,9 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
     assertActive();
     const resolveBootstrap = () =>
-      resolveBootstrapContextForRun({
+      prepareAgentWorkspaceContext({
+        scope: "full",
+        hostCapabilities: input.hostCapabilities,
         workspaceDir: input.workspaceDir,
         config: input.config,
         sessionKey,

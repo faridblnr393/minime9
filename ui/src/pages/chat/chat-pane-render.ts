@@ -73,6 +73,7 @@ import {
   hasDirectSessionRun,
 } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
+import { readInstalledPlugins, type InstalledPlugin } from "../../lib/chat/plugin-mentions.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
 
@@ -522,6 +523,21 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
               ...this.sessionMentionInvitationProps(),
             }
           : undefined,
+      // Agent suggestions need no profile or people lookup, only the visible roster.
+      mentionAgentSource:
+        state.connected &&
+        nativeConversation &&
+        !sessionParticipationBlocked &&
+        !selectedSession?.incognito &&
+        !isIncognitoSessionKey(state.sessionKey) &&
+        this.context.agents.state.agentsList?.agents.length
+          ? {
+              ownerKey: JSON.stringify([this.context.gateway.connectionRevision, currentAgentId]),
+              agents: this.context.agents.state.agentsList.agents,
+              selfAgentId: currentAgentId ?? undefined,
+              installedPluginIds: installedPluginIdSet(readInstalledPlugins(this.context)),
+            }
+          : undefined,
       modelCatalog: state.chatModelCatalog,
       modelSwitching: Boolean(state.chatModelSwitchPromises[state.sessionKey]),
       queue: state.chatQueue,
@@ -783,4 +799,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       },
     };
   }
+}
+
+/** Lower-cased ids for the People-menu check; undefined until the catalog arrives. */
+function installedPluginIdSet(
+  plugins: ReadonlyMap<string, InstalledPlugin> | undefined,
+): ReadonlySet<string> | undefined {
+  return plugins ? new Set([...plugins.keys()].map((id) => id.toLowerCase())) : undefined;
 }

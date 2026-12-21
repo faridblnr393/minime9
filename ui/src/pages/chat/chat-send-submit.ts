@@ -46,6 +46,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
+import { freezeQueuedAgentMentions } from "./chat-send-agent-mentions.ts";
 import {
   captureChatCommandComposerRecovery,
   cancelChatDelivery,
@@ -660,7 +661,12 @@ export async function handleSendChat(
       ...(replyToId ? { replyToId } : {}),
       asyncQuestionItemId: inlineEdit?.source.asyncQuestionItemId ?? opts.asyncQuestionItemId,
     };
-    if (attachments) {
+    // Derived once at admission: the outbox replays these exact spans on every retry.
+    const agentMentions = freezeQueuedAgentMentions(host, queued, submittedSessionKey);
+    if (agentMentions) {
+      queued.agentMentions = agentMentions;
+    }
+    if (queued.attachments?.length) {
       const payload = await prepareOutboxPayload(host, queued);
       if (!submissionOwnerIsCurrent() || !editIsCurrent()) {
         if (payload.status === "ready") {

@@ -5,11 +5,13 @@ import { GatewayClientRequestError } from "../../../packages/gateway-client/src/
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
 import { boundedJsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
+import { loadInstalledPluginIndexInstallRecords } from "../../plugins/installed-plugin-index-records.js";
 import type { PluginRuntimeApplication } from "../../plugins/lifecycle.js";
 import {
   loadFreshManagedPluginMetadata,
   type listManagedPlugins,
 } from "../../plugins/management-service.js";
+import { resolveInstalledClawHubPlugin } from "../../plugins/plugin-install-preflight.js";
 import { formatSelectedEntry } from "../../plugins/reload-entry-guidance.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
@@ -98,6 +100,7 @@ const PluginsToolSchema = Type.Object(
       "inspect",
       "search",
       "install",
+      "update",
       "enable",
       "disable",
       "uninstall",
@@ -154,7 +157,7 @@ export function createPluginsTool(options?: {
     label: "Plugins",
     async: false,
     description:
-      "Inspect, search, install from the official catalog or ClawHub, enable, disable, uninstall, or reload plugins. After editing local plugin files, use reloadAndResume to end this turn, finish cleanup, reload, and resume this same conversation with success or failure. Never wait for a CLI reload from a turn holding that plugin. reload is synchronous for callers not holding it. Check restartRequired: compiled bundled code needs a Gateway restart. Cleanup is best effort; read warnings in the result. Supported conversations refresh their tools at the next model step after running programs settle; finish the current program before using changed tools. Other runtimes may require a new conversation for changed tool names or schemas. Do not repeat completed mutations.",
+      "Inspect, search, install from the official catalog or ClawHub, update an existing install from the same sources, enable, disable, uninstall, or reload plugins. After editing local plugin files, use reloadAndResume to end this turn, finish cleanup, reload, and resume this same conversation with success or failure. Never wait for a CLI reload from a turn holding that plugin. reload is synchronous for callers not holding it. Check restartRequired: compiled bundled code needs a Gateway restart. Cleanup is best effort; read warnings in the result. Supported conversations refresh their tools at the next model step after running programs settle; finish the current program before using changed tools. Other runtimes may require a new conversation for changed tool names or schemas. Do not repeat completed mutations.",
     parameters: PluginsToolSchema,
     execute: async (_toolCallId, args, signal) => {
       runtimeRefresh.assertCurrent();
@@ -233,7 +236,8 @@ export function createPluginsTool(options?: {
           request = { pluginId, enabled: action === "enable", ...consent };
           break;
         }
-        case "install": {
+        case "install":
+        case "update": {
           const source = required("source");
           if (!["official", "clawhub"].includes(source)) {
             throw new ToolInputError(`Unknown plugin installation source: ${source}`);
@@ -244,8 +248,33 @@ export function createPluginsTool(options?: {
             );
           }
           const version = readToolStringParam(params, "version");
-          const expectedPluginId = readToolStringParam(params, "expectedPluginId");
+          let expectedPluginId = readToolStringParam(params, "expectedPluginId");
           const expectedIntegrity = readToolStringParam(params, "expectedIntegrity");
+          if (action === "update") {
+            const target = source === "official" ? required("pluginId") : required("packageName");
+            const notInstalled = `Plugin ${JSON.stringify(target)} is not installed, so there is nothing to update. Use the install action instead.`;
+            if (source === "official") {
+              if (!Object.hasOwn(await loadInstalledPluginIndexInstallRecords(), target)) {
+                throw new ToolInputError(notInstalled);
+              }
+            } else {
+              const installed = await resolveInstalledClawHubPlugin({ clawhubPackage: target });
+              if (installed.status === "missing") {
+                throw new ToolInputError(notInstalled);
+              }
+              if (installed.status === "ambiguous") {
+                throw new ToolInputError(
+                  `ClawHub package ${JSON.stringify(target)} matches several installed plugins (${installed.pluginIds.join(", ")}). Update it with the CLI.`,
+                );
+              }
+              if (expectedPluginId !== undefined && expectedPluginId !== installed.pluginId) {
+                throw new ToolInputError(
+                  `ClawHub package ${JSON.stringify(target)} is installed as plugin ${JSON.stringify(installed.pluginId)}, not ${JSON.stringify(expectedPluginId)}.`,
+                );
+              }
+              expectedPluginId = installed.pluginId;
+            }
+          }
           method = "plugins.install";
           request = {
             source,
@@ -257,6 +286,7 @@ export function createPluginsTool(options?: {
                   ...(expectedPluginId ? { expectedPluginId } : {}),
                   ...(expectedIntegrity ? { expectedIntegrity } : {}),
                 }),
+            ...(action === "update" ? { mode: "update" } : {}),
             ...(params.acknowledgeInstallPolicyWarning === true
               ? { acknowledgeInstallPolicyWarning: true }
               : {}),

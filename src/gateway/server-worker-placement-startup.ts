@@ -393,7 +393,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     metadata = changes;
     const uninstallPlacementChanges = params.placements.subscribeChanges((placement) => {
       sessionRetirement.markPending(placement.sessionId);
-      diskSpace.invalidate();
+      diskSpace.invalidate(placement);
       scheduleDiskSpaceSweep?.();
     });
     const uninstallOrphanWorkspaceChanges = dispatchService.subscribeOrphanWorkspaceChanges();
@@ -405,7 +405,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
           change.scope === "config" ||
           change.scope === "worker-environments")
       ) {
-        diskSpace.invalidate();
+        diskSpace.invalidate(change.scope === "config" ? "all" : "inventory");
         scheduleDiskSpaceSweep?.();
       }
     });
@@ -736,6 +736,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
       ...runnerAvailability,
       markChanged(nodeId: string) {
         runnerAvailability.markChanged();
+        diskSpace.invalidate({ nodeId, runnerVersion: runnerAvailability.version() });
         metadata?.runnerChanged(nodeId);
         if (!isReconciliationPaused() && nodeWorkerSupervisorTransport?.hasCurrentRunner(nodeId)) {
           startupReconnects?.add(nodeId);

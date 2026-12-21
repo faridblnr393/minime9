@@ -1,6 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, For } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ConfigFormProps } from "../../components/config-form.shared.ts";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
@@ -31,6 +31,7 @@ registerEnglishCatalog(registerPreferencesEnglish);
 export type SecurityViewProps = {
   security: ReturnType<typeof extractQuickSettingsSecurity>;
   configBusy: boolean;
+  configLoaded?: boolean;
   onOpenGatewaySettings?: () => void;
   onOpenDevices?: () => void;
   onBrowserEnabledToggle?: (enabled: boolean) => void;
@@ -45,10 +46,21 @@ function knownValueLabel(values: readonly string[], group: string, value: string
   return values.includes(value) ? t(`quickSettings.security.${group}.${value}`) : value;
 }
 
+function ReservedText(props: { reserve: string[]; children?: string }) {
+  return (
+    <span class="security-page__reserved-text">
+      <For each={props.reserve}>{(text) => <span aria-hidden="true" data-reserve={text} />}</For>
+      <span>{props.children}</span>
+    </span>
+  );
+}
+
 function networkAccessDetail(access: GatewayNetworkAccess) {
   switch (access.kind) {
     case "unknown":
-      return undefined;
+      return (
+        <ReservedText reserve={[t("quickSettings.security.networkAccessDetail.configured")]} />
+      );
     case "custom":
       return t("quickSettings.security.networkAccessDetail.configuredHost", { host: access.host });
     case "via":
@@ -114,7 +126,13 @@ function GatewayAccessSection(props: SecurityViewProps) {
           networkStatus() ? (
             <SettingsStatus kind={networkStatus() ?? "muted"} label={networkAccessLabel()} />
           ) : (
-            <SettingsValue value={networkAccessLabel()} />
+            <SettingsValue
+              value={
+                <ReservedText reserve={[t("quickSettings.security.networkAccessValue.unknown")]}>
+                  {networkAccessLabel()}
+                </ReservedText>
+              }
+            />
           )
         }
         onClick={() => props.onOpenGatewaySettings?.()}
@@ -129,6 +147,7 @@ function GatewayAccessSection(props: SecurityViewProps) {
 }
 
 function AgentCapabilitiesSection(props: SecurityViewProps) {
+  const unread = () => props.configLoaded === false;
   const profile = () => props.security.toolProfile;
   const isKnownProfile = () => PROFILE_OPTIONS.some((option) => option.id === profile());
   const profileOptions = () => [
@@ -136,12 +155,8 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
     ...PROFILE_OPTIONS.map((item) => ({ value: item.id, label: t(item.labelKey) })),
     ...(profile() && !isKnownProfile() ? [{ value: profile(), label: profile() }] : []),
   ];
-  const profileDescription = () =>
-    t(
-      `quickSettings.security.toolProfileDescription.${
-        profile() === "" ? "default" : isKnownProfile() ? profile() : "custom"
-      }`,
-    );
+  const profileDescription = (id: string) =>
+    t(`quickSettings.security.toolProfileDescription.${id}`);
   const defaults = createMemo(() => gatewayCommandDefaults(props.security.execPolicy));
   return (
     <SettingsSection title={t("quickSettings.security.agentsTitle")}>
@@ -155,14 +170,26 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
       <SettingsRow
         setting="tools.profile"
         title={t("quickSettings.security.toolProfile")}
-        description={profileDescription()}
+        description={
+          <ReservedText
+            reserve={["default", ...PROFILE_OPTIONS.map(({ id }) => id), "custom"].map(
+              profileDescription,
+            )}
+          >
+            {unread()
+              ? undefined
+              : profileDescription(
+                  profile() === "" ? "default" : isKnownProfile() ? profile() : "custom",
+                )}
+          </ReservedText>
+        }
         stackedOnNarrow
         control={
           <SettingsSelect
             aria-label={t("quickSettings.security.toolProfile")}
-            value={profile()}
-            options={profileOptions()}
-            disabled={props.configBusy}
+            value={unread() ? "" : profile()}
+            options={unread() ? [{ value: "", label: t("common.unknown") }] : profileOptions()}
+            disabled={unread() || props.configBusy}
             onChange={(event) => props.onToolProfileChange?.(event.currentTarget.value)}
           />
         }
@@ -171,7 +198,9 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
         setting="browser.enabled"
         title={t("quickSettings.security.browserEnabled")}
         checked={props.security.browserEnabled}
-        disabled={props.configBusy}
+        disabled={unread() || props.configBusy}
+        actions={unread() ? <SettingsValue value={t("common.unknown")} /> : undefined}
+        controlClass={unread() ? "security-page__unknown-toggle" : undefined}
         onChange={(enabled) => props.onBrowserEnabledToggle?.(enabled)}
       />
       <SettingsNavRow
@@ -283,6 +312,7 @@ export function SecurityPage(props: {
         execApprovalDefaults: execApprovalDefaults(),
       })}
       configBusy={props.configBusy}
+      configLoaded={props.configLoaded}
       onOpenGatewaySettings={() => props.context.navigate("infrastructure")}
       onOpenDevices={() => props.context.navigate("devices")}
       onOpenApprovals={() => props.context.navigate("approvals")}

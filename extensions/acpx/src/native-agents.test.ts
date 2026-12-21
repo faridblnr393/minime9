@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, expect, it, vi } from "vitest";
+import { isModelNotFoundErrorMessage } from "openclaw/plugin-sdk/test-live";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { createAcpxAgentRegistry, listAcpxNativeAgents } from "./native-agents.js";
+import { packagedPiCli, runPrompt, withProcessRuntime } from "./runtime-process.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const antigravity = [
@@ -91,6 +93,77 @@ it.skipIf(process.platform === "win32")("uses vibe-acp unless the operator repla
     argv: [path.join(dir, "custom"), "--acp"],
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "keeps configured Pi commands and requires the Pi CLI",
+  () => {
+    const dir = hostPath({ pi: agyBody, "pi-acp": agyBody });
+    const previous = path.join(dir, "pi-acp");
+    expect(
+      createAcpxAgentRegistry({ agents: { PI: { command: previous } } }).inspect("pi")?.launch,
+    ).toEqual({ kind: "installed", argv: [previous] });
+    hostPath({ "pi-acp": agyBody });
+    expect(createAcpxAgentRegistry({}).inspect("pi")?.launch).toMatchObject({
+      kind: "missing",
+      requirements: expect.arrayContaining([{ kind: "command", name: "pi" }]),
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "reports packaged Pi provider errors and accepts a healthy follow-up",
+  async () => {
+    const providerError = JSON.stringify({
+      error: {
+        code: 404,
+        message: "This model is no longer available to new users.",
+        status: "NOT_FOUND",
+      },
+    });
+    const home = hostPath({
+      pi: packagedPiCli(providerError),
+      "pi-acp": agyBody,
+    });
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", path.join(home, "agent"));
+    vi.stubEnv("PI_ACP_PI_COMMAND", undefined);
+    const registry = createAcpxAgentRegistry({});
+    const launch = registry.inspect("pi")?.launch;
+    assert(launch?.kind === "installed");
+    await withProcessRuntime(
+      "packaged-pi-errors",
+      async ({ runtime }) => {
+        const handle = await runtime.ensureSession({
+          agentId: "main",
+          sessionKey: "pi-provider-errors",
+          agent: "pi",
+          agentCommand: launch.argv,
+          mode: "persistent",
+        });
+        const failed = await runPrompt(runtime, {
+          handle,
+          text: "fail",
+          mode: "prompt",
+          requestId: "failed",
+        });
+        assert(failed.result.status === "failed");
+        expect(failed.result.error.message).toContain(providerError);
+        expect(isModelNotFoundErrorMessage(failed.result.error.message)).toBe(true);
+        const recovered = await runPrompt(runtime, {
+          handle,
+          text: "recover",
+          mode: "prompt",
+          requestId: "recovered",
+        });
+        expect(recovered).toMatchObject({
+          text: expect.stringContaining("OK"),
+          result: { status: "completed" },
+        });
+      },
+      { agent: "pi", agentRegistry: registry },
+    );
+  },
+);
 
 it("disables only the native agents explicitly turned off", () => {
   const agents = [

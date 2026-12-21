@@ -46,6 +46,7 @@ import {
   withAcpxSessionOptions,
   withOpenClawModelRef,
 } from "./model-ref.js";
+import { createAcpxAgentRegistry } from "./native-agents.js";
 import {
   hasAgentWarning,
   resolveAcpPermissionRequest,
@@ -856,6 +857,30 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         })
       : command;
     if (!isDeepStrictEqual(splitCommandParts(recordCommand), splitCommandParts(expectedCommand))) {
+      if (
+        !oneShot &&
+        resolveBridgeSession(input)?.native === true &&
+        normalizeAgentName(input.agent) === "pi" &&
+        record.name === sessionKey &&
+        record.acpxRecordId === sessionKey &&
+        record.acpSessionId
+      ) {
+        const defaults = createAcpxAgentRegistry(undefined);
+        const registeredDefault = this.wrapperRoot
+          ? withNpmPackagePrefix(defaults.resolve("pi"), this.wrapperRoot)
+          : defaults.resolve("pi");
+        const bundled = defaults.inspect("pi")?.launch;
+        if (
+          bundled?.kind === "installed" &&
+          isDeepStrictEqual(splitCommandParts(command), bundled.argv) &&
+          isDeepStrictEqual(
+            splitCommandParts(this.agentRegistry.resolve("pi")),
+            splitCommandParts(registeredDefault),
+          )
+        ) {
+          return { resumeSessionId: record.acpSessionId };
+        }
+      }
       return undefined;
     }
     return {
@@ -1201,14 +1226,32 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         this.withCodexWrapperDiagnostics({
           command: stableLaunchCommand,
           fallbackCode: "ACP_SESSION_INIT_FAILED",
-          run: () => {
-            this.generationRegistry.assertCurrentGeneration(generation);
-            return codexModelOverride
-              ? delegate.ensureSession(withAcpxSessionOptions(restoredInput))
-              : ensureSessionWithModelRef((request) => {
-                  this.generationRegistry.assertCurrentGeneration(generation);
-                  return delegate.ensureSession(request);
-                }, restoredInput);
+          run: async () => {
+            const ensure = (target: typeof ensureInput) => {
+              this.generationRegistry.assertCurrentGeneration(generation);
+              return codexModelOverride
+                ? delegate.ensureSession(withAcpxSessionOptions(target))
+                : ensureSessionWithModelRef((request) => {
+                    this.generationRegistry.assertCurrentGeneration(generation);
+                    return delegate.ensureSession(request);
+                  }, target);
+            };
+            try {
+              return await ensure(restoredInput);
+            } catch (error) {
+              if (
+                input.mode === "persistent" &&
+                normalizeAgentName(input.agent) === "pi" &&
+                restoration?.resumeSessionId &&
+                !input.resumeSessionId &&
+                error instanceof Error &&
+                "code" in error &&
+                error.code === -32002
+              ) {
+                return await ensure(ensureInput);
+              }
+              throw error;
+            }
           },
         }),
     });

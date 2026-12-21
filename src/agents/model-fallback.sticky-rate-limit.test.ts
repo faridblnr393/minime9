@@ -4,8 +4,10 @@ import {
   createProviderRateLimitRequest,
   withProviderRateLimitRetryDeadline,
 } from "../llm/provider-rate-limit.js";
+import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
+import { previewModelFallbackAttempt } from "./model-fallback-plan.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "./model-fallback.types.js";
@@ -14,19 +16,26 @@ import { buildEmbeddedRunnerAssistant } from "./test-helpers/embedded-agent-runn
 const start = Date.UTC(2026, 0, 1);
 const minute = 60_000;
 
+function stickySelection(sessionId: string) {
+  return {
+    cfg: { plugins: { enabled: false } },
+    provider: "sticky-provider",
+    model: "primary",
+    fallbacksOverride: ["sticky-provider/backup"],
+    manifestPlugins: [],
+    sessionId,
+    sessionKey: `agent:main:${sessionId}`,
+  };
+}
+
 function runTurn(
   sessionId: string,
   run: Parameters<typeof runWithModelFallback<string>>[0]["run"],
   stickySessionFallback?: boolean,
 ) {
   return runWithModelFallback({
-    cfg: { plugins: { enabled: false } },
-    provider: "sticky-provider",
-    model: "primary",
-    fallbacksOverride: ["sticky-provider/backup"],
-    manifestPlugins: [],
+    ...stickySelection(sessionId),
     skipAuthProfileRuntime: true,
-    sessionId,
     stickySessionFallback,
     run,
   });
@@ -141,7 +150,24 @@ describe("session rate-limit fallback stickiness", () => {
     await expectSelectedModel("sticky-session", "primary");
   });
 
-  it("caps sliding reuse at 30 minutes and clears a failed sticky attempt", async () => {
+  it("keeps the preferred backup visible to previews while it answers", async () => {
+    const sessionId = "sticky-preview";
+    const preview = () =>
+      previewModelFallbackAttempt({
+        ...stickySelection(sessionId),
+        agentId: "main",
+        authStore: null,
+      })?.model;
+    await runTurn(sessionId, failPrimary(), true);
+    const turn = await runTurn(sessionId, async () => preview() ?? "none", true);
+    expect(turn.model).toBe("backup");
+    expect(turn.result).toBe("backup");
+    expect(preview()).toBe("backup");
+  });
+
+  it("caps sliding reuse at 30 minutes and clears a failed sticky attempt", async ({
+    onTestFinished,
+  }) => {
     await runTurn("sticky-session", failPrimary(), true);
     for (const minutes of [5, 10, 15, 20, 25, 30]) {
       vi.setSystemTime(start + minutes * minute);
@@ -151,6 +177,16 @@ describe("session rate-limit fallback stickiness", () => {
     await expectSelectedModel("sticky-session", "primary");
 
     await runTurn("sticky-session", failPrimary(), true);
+    const changes: string[] = [];
+    onTestFinished(
+      onSessionLifecycleEvent((event) => {
+        if (event.reason === "model-retry" && event.catalogChanged) {
+          changes.push(event.sessionKey);
+        }
+      }),
+    );
+    await expectSelectedModel("sticky-session", "backup");
+    expect(changes).toEqual([]);
     const failingSticky = vi.fn(async (_provider: string, model: string) => {
       if (model === "backup") {
         throw Object.assign(new Error("synthetic server error"), { status: 500 });
@@ -159,6 +195,7 @@ describe("session rate-limit fallback stickiness", () => {
     });
     await runTurn("sticky-session", failingSticky, true);
     expect(failingSticky.mock.calls.map(([, model]) => model)).toEqual(["backup", "primary"]);
+    expect(changes).toEqual(["agent:main:sticky-session"]);
     await expectSelectedModel("sticky-session", "primary");
   });
 

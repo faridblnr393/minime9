@@ -3,6 +3,7 @@ import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { createFooterControlRef } from "../../../app/shell-layout-traits-solid.tsx";
 import { createMemberWelcomeSlot } from "../../../components/openclaw-id/member-welcome-slot.tsx";
 import { createBackgroundLayoutRef } from "../../../components/session-background-layout-context.tsx";
+import { isCloudWorkerPlacementState } from "../../../components/session-row-badge-presentation.ts";
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-strip.tsx";
@@ -118,6 +119,25 @@ export function renderChatComposerView(
     },
   );
 
+  const recording = () => {
+    const model = props.composerControls?.model;
+    const catalogState = model?.modelCatalogState;
+    const session = model?.selectedSession;
+    if (
+      !model ||
+      model.snapshot ||
+      model.sessionRowCurrent === false ||
+      model.modelSwitching ||
+      model.modelSettingsPending ||
+      !catalogState?.hasSnapshot ||
+      catalogState.status !== "ready" ||
+      session?.deviceFolder ||
+      isCloudWorkerPlacementState(session?.placement?.state)
+    ) {
+      return undefined;
+    }
+    return catalogState.recording;
+  };
   const mobileMicrophoneOptions = createMemo(() =>
     props.mobileComposer && context().canCompose && !props.suggestionComposer
       ? microphonePickerWithTalk(context().runControlsProps)
@@ -748,7 +768,11 @@ export function renderChatComposerView(
                 </Show>
                 <ComposerDictationStatus readDictation={() => context().dictation} />
                 <div class="agent-chat__composer-actions">
-                  <ChatPrimaryActions {...context().runControlsProps} recordingControls={props} />
+                  <ChatPrimaryActions
+                    {...context().runControlsProps}
+                    recordingControls={props}
+                    recording={recording()}
+                  />
                 </div>
               </div>
             </div>

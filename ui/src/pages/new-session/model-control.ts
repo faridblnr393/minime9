@@ -38,6 +38,7 @@ import {
   createEmptyDraftModelMetadata,
   isDraftAccountModelAvailable,
   resolveDraftModelControls,
+  resolveDraftModelTarget,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
   type NewSessionModelMetadata,
@@ -60,6 +61,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   private agentId = "";
   private metadataState = createEmptyDraftModelMetadata();
   private readonly metadataReader: ModelCatalogReader;
+  private readonly recordingReader = new ModelCatalogReader(this.notify, {
+    timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  });
   metadataRead: Promise<ModelCatalogResult | undefined> | undefined;
   private metadataClient: NewSessionMetadataClient | undefined;
   private metadataScope: ModelCatalogReadScope | undefined;
@@ -192,6 +196,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private clearMetadataSubscription() {
+    this.recordingReader.clear();
     this.metadataReader.clear();
     this.metadataRead = undefined;
     this.metadataScope = undefined;
@@ -435,6 +440,54 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       accountReady: this.accountSelectionReady(),
       metadataPending: this.metadataReader.pending,
     });
+  }
+
+  loadRecordingTarget() {
+    const config = this.pendingContext?.config?.current;
+    const target =
+      config?.audioRecordingsEnabled &&
+      config.uploadsEnabled &&
+      this.metadataState.recording &&
+      this.effectiveModel
+        ? resolveDraftModelTarget(this.effectiveModel, undefined, this.catalog)
+        : undefined;
+    if (!target?.provider || !this.metadataGateway || !this.ownsMetadata()) {
+      this.recordingReader.clear();
+      return;
+    }
+    if (
+      this.recordingReader.bind(this.metadataGateway, {
+        ...this.metadataScope,
+        recordingTarget: {
+          provider: target.provider,
+          model: target.model,
+          ...(this.agentRuntime ? { agentRuntime: this.agentRuntime } : {}),
+        },
+      })
+    ) {
+      void this.recordingReader.read();
+    }
+  }
+
+  recording() {
+    const state = this.metadataState;
+    if (
+      !this.ownsMetadata() ||
+      !this.pendingAgent ||
+      this.initialModelPending ||
+      this.restoringPreference ||
+      state.status !== "ready" ||
+      state.retired ||
+      state.displayOnly
+    ) {
+      return undefined;
+    }
+    if (!this.effectiveModel) {
+      return state.recording;
+    }
+    return !state.recording || this.recordingReader.pending || this.recordingReader.failed
+      ? undefined
+      : this.recordingReader.snapshot.recording;
   }
 
   accessProgramForSubmission(): CyberAccessProgram | undefined {

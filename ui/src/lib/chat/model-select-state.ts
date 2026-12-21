@@ -9,7 +9,7 @@ import type {
 } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
-import { resolveModelRuntimeEntry } from "../model-runtime-choice.ts";
+import { isSessionRuntimePinned, resolveModelRuntimeEntry } from "../model-runtime-choice.ts";
 import {
   buildCatalogDisplayLookup,
   buildChatModelOptionFromLookup,
@@ -186,6 +186,41 @@ function buildChatModelOptions(
   return options;
 }
 
+export function resolveChatModelTarget(params: {
+  current: string;
+  fallback: string;
+  restricted?: boolean;
+  locked?: boolean;
+  source?: GatewaySessionRow["modelOverrideSource"];
+  runtime?: string;
+  runtimePinned?: boolean;
+  entry?: (value: string) => ModelCatalogEntry | undefined;
+  catalog: ModelCatalogEntry[];
+}) {
+  const lookup =
+    params.entry ??
+    ((value: string) => {
+      const key = normalizeChatModelAvailabilityKey(value);
+      return key
+        ? params.catalog.find((row) => catalogModelAvailabilityKey(row) === key)
+        : undefined;
+    });
+  const current = lookup(params.current);
+  const denied =
+    current?.manualSelectionAllowed === false && !params.locked && params.source !== "auto";
+  const currentOverride = denied || (params.restricted && !current) ? "" : params.current;
+  const selectedEntry = currentOverride ? current : lookup(params.fallback);
+  const selectedAgentRuntime =
+    !currentOverride && (params.restricted || denied)
+      ? (selectedEntry?.runtimeChoices?.find(
+          (choice) =>
+            isSessionRuntimePinned(choice.agentRuntime) ||
+            (denied && params.runtimePinned && choice.agentRuntime.id === params.runtime),
+        )?.agentRuntime.id ?? selectedEntry?.agentRuntime?.id)
+      : (params.runtime ?? selectedEntry?.agentRuntime?.id);
+  return { currentOverride, selectedEntry, selectedAgentRuntime };
+}
+
 export function resolveChatModelUnavailableReason(
   model: string | null | undefined,
   provider: string | null | undefined,
@@ -213,19 +248,6 @@ export function resolveChatModelUnavailableReason(
     }
   }
   return reason;
-}
-
-export function hasChatModelCatalogSelection(
-  model: string | null | undefined,
-  provider: string | null | undefined,
-  catalog: ModelCatalogEntry[],
-): boolean {
-  const key = normalizeChatModelAvailabilityKey(
-    resolvePreferredServerChatModelValue(model, provider, catalog),
-  );
-  return catalog.some(
-    (entry) => entry.manualSelectionAllowed !== false && catalogModelAvailabilityKey(entry) === key,
-  );
 }
 
 function hasConfiguredChatModelRoute(

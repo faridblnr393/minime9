@@ -98,6 +98,33 @@ it.each(["missing-auth", "auth-failed"] as const)(
   },
 );
 
+it("does not replace a hidden locked selection with a permitted default", () => {
+  const setup = (locked: boolean, visible: boolean) =>
+    resolveChatModelSetup({
+      ...loaded,
+      modelCatalogState: {
+        ...loaded.modelCatalogState,
+        modelSelectionPolicy: { restricted: true, defaultModel: "example/plain" },
+      },
+      chatModelCatalog: [{ provider: "example", id: "plain", name: "Plain", available: true }],
+      activeSession: {
+        key: "main",
+        kind: "direct",
+        updatedAt: 1,
+        modelSelectionLocked: locked,
+        ...(visible ? { model: "plain", modelProvider: "example" } : {}),
+      },
+      modelOverrides: {},
+      sessionKey: "main",
+      sessionsResult: null,
+      onSetup: () => {},
+      onOpenModels: () => {},
+    }).requiredReason;
+  expect(setup(true, false)).toContain("Start a new session with a permitted model");
+  expect(setup(false, false)).toBeUndefined();
+  expect(setup(true, true)).toBeUndefined();
+});
+
 it("reads credential readiness from the session's selected runtime route", () => {
   const route = (id: string, ready: boolean) => ({
     agentRuntime: { id, source: "model" as const },
@@ -136,6 +163,43 @@ it("reads credential readiness from the session's selected runtime route", () =>
   expect(banner(false, true)).toBeDefined();
   expect(banner(true, false, "claude-cli")).toBeDefined();
 });
+
+it.each([true, false])(
+  "reads a restricted replacement's selected runtime availability (%s)",
+  (available) => {
+    const result = resolveChatModelSetup({
+      ...loaded,
+      modelCatalogState: {
+        ...loaded.modelCatalogState,
+        modelSelectionPolicy: { restricted: true, defaultModel: "openai/voice" },
+      },
+      chatModelCatalog: [
+        {
+          id: "voice",
+          name: "Voice",
+          provider: "openai",
+          agentRuntime: { id: "codex", source: "model" },
+          available: !available,
+          ...(available ? { unavailableReason: "missing-auth" as const } : {}),
+          runtimeChoices: [
+            {
+              agentRuntime: { id: "openclaw", source: "session" },
+              available,
+              ...(!available ? { unavailableReason: "missing-auth" as const } : {}),
+            },
+          ],
+        },
+      ],
+      activeSession: { key: "main", kind: "direct", updatedAt: 1 },
+      modelOverrides: {},
+      sessionKey: "main",
+      sessionsResult: null,
+      onSetup: () => {},
+      onOpenModels: () => {},
+    });
+    expect(Boolean(result.requiredReason)).toBe(!available);
+  },
+);
 
 it("offers Models for a rejected sign-in instead of setup or chat commands", () => {
   const opened: Array<string | undefined> = [];

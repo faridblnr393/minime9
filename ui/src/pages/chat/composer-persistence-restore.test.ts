@@ -15,6 +15,7 @@ import {
   loadChatComposerState as load,
   persistChatComposerState as persist,
 } from "./composer-draft-storage.ts";
+import { chatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
 import * as durableComposer from "./durable-composer-persistence.ts";
 
@@ -114,6 +115,123 @@ it("keeps recovered dictation out of presentation when its draft write fails", a
   ).resolves.toBeUndefined();
   expect(state.chatMessage).toBe("");
   expect(await recovery.list()).toEqual(["recording"]);
+});
+
+it("commits recovered dictation when the tab revision is ahead of an empty durable record", async () => {
+  const state = createState({ settings: { gatewayUrl: "ws://dictation-skew.test/control" } });
+  expect(persist(state, state.sessionKey, { draftRevision: 50 })).toBe(true);
+  draftRead().mockResolvedValue({
+    status: "not-found",
+    revision: 0,
+    writeId: "pending-dictation",
+    pendingDictationIds: ["recording"],
+  });
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  const recovery = persistence.dictationRecovery("session", () => true)!;
+  await expect(
+    recovery.commit(
+      "recording",
+      () => "Spoken words",
+      () => true,
+    ),
+  ).resolves.toBe("saved");
+  expect(state.chatMessage).toBe("Spoken words");
+  expect(write).toHaveBeenCalledOnce();
+  expect(write.mock.calls[0]![2]).toMatchObject({
+    expectedRevision: 0,
+    consumeDictation: expect.objectContaining({ recordingId: "recording" }),
+  });
+  expect(write.mock.calls[0]![2]).not.toHaveProperty("expectedWriteId");
+});
+
+it("commits recovered dictation against an inactive durable record's revision and writeId", async () => {
+  const state = createState({
+    settings: { gatewayUrl: "ws://dictation-skew-retired.test/control" },
+  });
+  expect(persist(state, state.sessionKey, { draftRevision: 50 })).toBe(true);
+  draftRead().mockResolvedValue({
+    status: "not-found",
+    revision: 10,
+    writeId: "retired-write",
+    pendingDictationIds: ["recording"],
+  });
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  const recovery = persistence.dictationRecovery("session", () => true)!;
+  await expect(
+    recovery.commit(
+      "recording",
+      () => "Spoken words",
+      () => true,
+    ),
+  ).resolves.toBe("saved");
+  expect(state.chatMessage).toBe("Spoken words");
+  expect(write).toHaveBeenCalledOnce();
+  expect(write.mock.calls[0]![2]).toMatchObject({
+    expectedRevision: 10,
+    expectedWriteId: "retired-write",
+    consumeDictation: expect.objectContaining({ recordingId: "recording" }),
+  });
+});
+
+it("keeps restore and dictation usable when the reconciliation write rejects", async () => {
+  const state = createState({
+    settings: { gatewayUrl: "ws://dictation-skew-reject.test/control" },
+    chatMessage: "Local draft",
+  });
+  expect(persist(state, state.sessionKey, { draft: "Local draft", draftRevision: 50 })).toBe(true);
+  draftRead().mockResolvedValue({
+    ...foundDraft("Older durable draft", { revision: 10, writeId: "stored-write" }),
+    pendingDictationIds: ["recording"],
+  });
+  vi.mocked(write).mockRejectedValueOnce(new Error("write failed"));
+  const persistence = persistenceFor(state);
+  await expect(persistence.restoring).resolves.toBeUndefined();
+  expect(write).toHaveBeenCalledOnce();
+  expect(state.chatError).toBe(chatComposerDraftStorageError());
+  const recovery = persistence.dictationRecovery("session", () => true)!;
+  await expect(
+    recovery.commit(
+      "recording",
+      (draft) => `${draft} spoken`,
+      () => true,
+    ),
+  ).resolves.toBe("saved");
+  expect(state.chatMessage).toBe("Local draft spoken");
+});
+
+it("commits recovered dictation after reconciling a non-empty draft ahead of durable storage", async () => {
+  const state = createState({
+    settings: { gatewayUrl: "ws://dictation-skew-draft.test/control" },
+    chatMessage: "Local draft",
+  });
+  expect(persist(state, state.sessionKey, { draft: "Local draft", draftRevision: 50 })).toBe(true);
+  draftRead().mockResolvedValue({
+    ...foundDraft("Older durable draft", { revision: 10, writeId: "stored-write" }),
+    pendingDictationIds: ["recording"],
+  });
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  await settleStorage();
+  expect(write).toHaveBeenCalledOnce();
+  const reconciledWriteId = write.mock.calls[0]![2].writeId;
+  expect(write.mock.calls[0]![1]).toMatchObject({ text: "Local draft", revision: 50 });
+  expect(write.mock.calls[0]![2]).toMatchObject({ expectedRevision: 10 });
+  const recovery = persistence.dictationRecovery("session", () => true)!;
+  await expect(
+    recovery.commit(
+      "recording",
+      (draft) => `${draft} spoken`,
+      () => true,
+    ),
+  ).resolves.toBe("saved");
+  expect(state.chatMessage).toBe("Local draft spoken");
+  expect(write.mock.calls[1]![2]).toMatchObject({
+    expectedRevision: 50,
+    expectedWriteId: reconciledWriteId,
+    consumeDictation: expect.objectContaining({ recordingId: "recording" }),
+  });
 });
 
 it.each([

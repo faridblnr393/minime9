@@ -40,6 +40,7 @@ import {
   settleQueuedChatSendFailure,
 } from "./chat-send-queue-runtime.ts";
 import {
+  chatSendDisplayTarget,
   deliveryStateWriter,
   finishChatDeliveryAdmission,
   queuedChatRejectionState,
@@ -262,9 +263,20 @@ export async function sendPreparedChatQueueItem(
       const runId = prepared.sendRunId ?? generateUUID();
       const startedAt = Date.now();
       const requestStartedAtMs = performance.now();
+      const { displayTargetRunId, waitingForInjection } = prepared.sendAttempts
+        ? prepared
+        : chatSendDisplayTarget(
+            host,
+            runId,
+            isVisible() &&
+              (prepared.queueMode === "steer" ||
+                (!prepared.queueMode && options?.allowActiveRunSend === true)),
+          );
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
+        displayTargetRunId,
+        waitingForInjection,
         ...(options?.offlineAdmission?.mode === "guarded"
           ? { offlineTarget: "guarded" as const }
           : {}),
@@ -286,7 +298,7 @@ export async function sendPreparedChatQueueItem(
           ? captureChatNativeRuntimeRecovery(host, route)
           : undefined;
       let steerSubmission: ReturnType<ChatHost["chatSubmissions"]["retain"]>;
-      const buildSubmittedUserMessage = (steerTargetRunId?: string) =>
+      const buildSubmittedUserMessage = () =>
         buildLocalUserMessage(
           {
             ...prepared,
@@ -295,7 +307,8 @@ export async function sendPreparedChatQueueItem(
             attachments,
             createdAt: startedAt,
             runId,
-            ...(steerTargetRunId ? { steerTargetRunId } : {}),
+            displayTargetRunId,
+            waitingForInjection,
           },
           "complete",
         );
@@ -336,8 +349,7 @@ export async function sendPreparedChatQueueItem(
         const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
         const steersSessionRun = steering && !host.chatRunId;
         if (steering && isVisible()) {
-          const steerTargetRunId = host.chatRunId ?? undefined;
-          const projectedMessage = buildSubmittedUserMessage(steerTargetRunId);
+          const projectedMessage = buildSubmittedUserMessage();
           if (projectedMessage) {
             steerSubmission = host.chatSubmissions.retain({
               kind: "delivered",

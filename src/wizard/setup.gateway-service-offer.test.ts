@@ -1,11 +1,23 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
 import { canOfferGatewayServiceForOnboarding } from "./setup.gateway-service-offer.js";
 
 const { blockMessage, unsupportedReason, systemdAvailable } = vi.hoisted(() => ({
   blockMessage: vi.fn<() => string | undefined>(),
   unsupportedReason: vi.fn<() => string | undefined>(),
   systemdAvailable: vi.fn<() => Promise<boolean>>(),
+}));
+
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
+vi.mock("../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../test-utils/container-host-fs.js"))
+    .selectTestTransport,
 }));
 
 vi.mock("../cli/daemon-cli/shared.js", async (importOriginal) => ({
@@ -34,6 +46,8 @@ describe("canOfferGatewayServiceForOnboarding", () => {
   afterEach(() => {
     process.argv = argv;
     Object.defineProperty(process, "platform", platform);
+    setHostUserRuntime("absent");
+    vi.unstubAllEnvs();
     vi.resetAllMocks();
   });
 
@@ -60,5 +74,18 @@ describe("canOfferGatewayServiceForOnboarding", () => {
     Object.defineProperty(process, "platform", { ...platform, value: "linux" });
     systemdAvailable.mockResolvedValue(false);
     await expect(canOfferGatewayServiceForOnboarding()).resolves.toBe(false);
+  });
+
+  it("offers the service inside distrobox only when a wrapper enters the container", async () => {
+    Object.defineProperty(process, "platform", { ...platform, value: "linux" });
+    setHostUserRuntime("shared");
+    for (const [key, value] of Object.entries(distroboxTestEnv)) {
+      vi.stubEnv(key, value);
+    }
+    vi.stubEnv("OPENCLAW_WRAPPER", undefined);
+    await expect(canOfferGatewayServiceForOnboarding()).resolves.toBe(false);
+
+    vi.stubEnv("OPENCLAW_WRAPPER", "/home/test/.local/bin/openclaw-dev-box");
+    await expect(canOfferGatewayServiceForOnboarding()).resolves.toBe(true);
   });
 });

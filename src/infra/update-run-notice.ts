@@ -1,5 +1,9 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import {
+  SANDBOX_WORKSPACE_PREPARATION_NOTICE,
+  SANDBOX_WORKSPACE_PREPARATION_STEP,
+} from "../shared/sandbox-workspace-preparation.js";
+import {
   formatSharedInstallGatewayFailure,
   formatUpdateFailureCause,
   selectUpdateFailureReportSteps,
@@ -232,6 +236,12 @@ export function renderUpdateRunSummary(
   return [
     headline,
     ...(repairRun && repaired ? [`Repaired update: ${repaired}`] : []),
+    ...(run.status === "succeeded" &&
+    run.steps?.some(
+      (step) => step.step === SANDBOX_WORKSPACE_PREPARATION_STEP && step.status !== "completed",
+    )
+      ? [SANDBOX_WORKSPACE_PREPARATION_NOTICE]
+      : []),
     ...settingsChanges,
     nextStep,
   ].join("\n");

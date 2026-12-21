@@ -1,6 +1,7 @@
 import { get, type IncomingMessage } from "node:http";
 import { text } from "node:stream/consumers";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL } from "./constants.js";
 import {
   DOCKER_SANDBOX_ENGINE,
   execContainer,
@@ -188,6 +189,12 @@ export async function containerState(
     id: data.Id,
     readOnlyRoot: data.ReadonlyRootfs === true,
     configHash: typeof configHash === "string" && configHash ? configHash : null,
+    sessionKey:
+      isRecord(data.Labels) && typeof data.Labels["openclaw.sessionKey"] === "string"
+        ? data.Labels["openclaw.sessionKey"]
+        : null,
+    sharedWorkspaceCutover:
+      isRecord(data.Labels) && data.Labels[SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL] === "1",
     mounts: parseInspectedSandboxMounts(data.Mounts, data.Tmpfs),
   };
 }

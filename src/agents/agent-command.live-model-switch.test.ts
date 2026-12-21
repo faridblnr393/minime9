@@ -1167,6 +1167,17 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       expectedFallbacks: undefined,
     },
     {
+      name: "model-only",
+      switchOptions: {
+        provider: "anthropic",
+        model: "claude-new",
+        authProfileId: "anthropic:delegated",
+        authProfileIdSource: "user",
+        authProfileRequired: true,
+      },
+      expectedFallbacks: [],
+    },
+    {
       name: "provider",
       switchOptions: { provider: "openai", model: "claude" },
       expectedFallbacks: [],
@@ -1180,6 +1191,16 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     async ({ name, switchOptions, expectedFallbacks }) => {
       if (name === "runtime") {
         setupBareStoredSession({ agentRuntimeOverride: "openclaw" });
+      } else if (name === "auth" || name === "model-only") {
+        setupBareStoredSession({
+          authProfileOverride: "anthropic:delegated",
+          authProfileOverrideSource: "user",
+          authProfileOverrideRequired: true,
+        });
+        state.authProfileStoreMock.profiles["anthropic:delegated"] = createApiKeyCredential(
+          "anthropic",
+          "synthetic-delegated",
+        );
       }
       setupModelSwitchRetry(switchOptions);
       state.runAgentAttemptMock.mockResolvedValue(
@@ -1207,6 +1228,20 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         });
       }
       expectAttempt({ deferTerminalLifecycle: true });
+      if (name === "model-only") {
+        const lastAttempt = state.runAgentAttemptMock.mock.calls.at(-1)?.[0] as
+          | AgentAttemptParams
+          | undefined;
+        expect(lastAttempt?.sessionEntry?.authProfileOverride).toBe("anthropic:delegated");
+        expect(lastAttempt?.sessionEntry?.authProfileOverrideRequired).toBe(true);
+      }
+      if (name === "auth") {
+        const lastAttempt = state.runAgentAttemptMock.mock.calls.at(-1)?.[0] as
+          | AgentAttemptParams
+          | undefined;
+        expect(lastAttempt?.sessionEntry?.authProfileOverride).toBe("profile-99");
+        expect(lastAttempt?.sessionEntry?.authProfileOverrideRequired).toBeUndefined();
+      }
       const calls = state.emitAgentEventMock.mock.calls;
       const phase = (call: unknown[]) => {
         const event = call[0] as { stream?: string; data?: { phase?: string } };

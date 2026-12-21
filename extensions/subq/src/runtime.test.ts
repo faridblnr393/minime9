@@ -98,6 +98,8 @@ it.each<Decisions.DecisionBatch>([
 
 it("refuses retired model IDs and observes prepared credential rotation/loss, not ambient keys", async () => {
   expect(await evaluate({ model: "subq-snap-preview" })).toEqual(unavailable("unsupported-input"));
+  expect(await evaluate({ model: "subq-snap-1.1" })).toEqual(unavailable("unsupported-input"));
+  expect(await evaluate({ model: "subq-snap-1.2" })).toEqual(unavailable("unsupported-input"));
   expect(fetch).not.toHaveBeenCalled();
   for (const value of ["synthetic-rotated", undefined, "synthetic-restored"]) {
     vi.mocked(getPreparedPluginSecretInput).mockReturnValue({ revision: 2, value });

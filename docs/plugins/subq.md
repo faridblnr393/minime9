@@ -13,24 +13,20 @@ to the SubQ Decisions API, which hosts **SubQ Snap** models for Boolean judgment
 choices, and rubric scores. It does not replace your chat model or provide text
 generation or agent tool calling.
 
+Select `subq/subq-snap-1.3` in the **Decision** picker once the hosted catalog
+includes it. SubQ also calls this model `subq-snap-latest`. OpenClaw lists the
+versioned ID so a change to that alias does not switch your selected model.
+
 <Warning>
-SubQ retired `subq-snap-preview` on November 11, 2026 and now routes it to another
-Snap model ([SubQ Models page](https://docs.subq.ai/using-the-api/models/)). OpenClaw
-no longer lists or calls it, and currently lists no SubQ Decision model: SubQ
-models will appear in the **Decision** picker once the hosted model catalog
-publishes them. A saved `subq/subq-snap-preview` selection shows as unavailable,
-and its evaluations return `unsupported-input` without contacting SubQ.
-`openclaw doctor --fix` removes it.
+[SubQ retired](https://docs.subq.ai/using-the-api/models/) `subq-snap-preview`
+and `subq-snap-1.1` on November 11, 2026 and `subq-snap-1.2` on December 7, 2026.
+OpenClaw rejects these IDs without contacting SubQ. Run `openclaw doctor --fix`
+to remove a retired selection, then select Snap 1.3 explicitly.
 </Warning>
 
 ## Install and configure
 
-This is an external plugin candidate; package publication is pending. Until a
-supporting release publishes it, use a source checkout containing
-`extensions/subq`, install its dependencies, and build OpenClaw. The packaged
-plugin declares OpenClaw and Plugin API `2026.10.3` or newer.
-
-After publication, install it with `openclaw plugins install @openclaw/subq`.
+Install the plugin with `openclaw plugins install @openclaw/subq`.
 Create a SubQ API key at [console.subq.ai](https://console.subq.ai/) and store it
 in **Settings → Secrets**. Merge this configuration with your existing settings;
 preserve other entries in `plugins.allow`:

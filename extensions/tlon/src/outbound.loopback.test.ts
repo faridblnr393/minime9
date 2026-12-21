@@ -13,6 +13,8 @@ const targets = [
   { name: "DM", to: "~nec", threadId: undefined },
   { name: "group", to: "chat/~nec/general", threadId: undefined },
   { name: "thread", to: "chat/~nec/general", threadId: "1700000000000" },
+  { name: "routed thread", to: "chat/~nec/general", threadId: "1700000000000" },
+  { name: "queued reply", to: "chat/~nec/general", threadId: "1700000000000" },
 ];
 
 function loopbackConfig(port: number) {
@@ -179,15 +181,33 @@ describe("tlon outbound loopback", () => {
       });
       const controller = new AbortController();
       const onPlatformSendDispatch = vi.fn(async () => {});
+      const cfg = loopbackConfig(port);
+      const address =
+        name === "routed thread"
+          ? tlonPlugin.threading?.resolveReplyTransport?.({
+              cfg,
+              to,
+              threadId: "1234",
+              currentMessageId: "5678",
+              replyToId: "1.700.000.000.000",
+              replyToIsExplicit: true,
+            })
+          : { threadId };
+      expect(address?.threadId).toBe(threadId);
       const result = textSender({
-        cfg: loopbackConfig(port),
+        cfg,
         to,
-        threadId,
+        ...(name === "queued reply" ? { threadId: "1234", replyToId: threadId } : address),
         text: "accepted message",
         assertDirectAdapterHandoff: () => controller.signal.throwIfAborted(),
         onPlatformSendDispatch,
       });
-      const { response, payload } = await accepted.promise;
+      const { response, payload } = await Promise.race([
+        accepted.promise,
+        result.then(() => {
+          throw new Error("Delivery completed before a poke was accepted");
+        }),
+      ]);
       expect(onPlatformSendDispatch).toHaveBeenCalledTimes(1);
       const memo = { content: [{ inline: ["accepted message"] }], author: "~zod" };
       expect(payload).toMatchObject([
@@ -220,8 +240,28 @@ describe("tlon outbound loopback", () => {
       expect(sent.receipt.parts).toHaveLength(1);
       expect(sent.receipt.parts[0]?.kind).toBe("text");
       expect(sent.receipt.platformMessageIds).toEqual([sent.messageId]);
+      expect(sent.receipt.threadId).toBe(threadId);
+      expect(sent.receipt.replyToId).toBe(threadId);
     },
   );
+
+  it.each([
+    { to: "chat/~nec/general", threadId: "1.700.000", replyToId: "1.23" },
+    { to: "chat/~nec/general", threadId: "bad" },
+    { to: "~nec", threadId: "1700000" },
+    { to: "club:0v1.abcde", threadId: "1700000" },
+  ])("refuses an invalid thread before login ($to)", async (target) => {
+    const requests = vi.fn();
+    const port = await listenLoopback((req, res) => {
+      requests(req.url);
+      res.writeHead(400);
+      res.end();
+    });
+    await expect(
+      textSender!({ cfg: loopbackConfig(port), ...target, text: "Invalid" }),
+    ).rejects.toThrow(/Tlon/);
+    expect(requests).not.toHaveBeenCalled();
+  });
 
   it("delivers each chunked unit as a bounded independent poke the urbit transport accepts", async () => {
     const pokes: TlonPoke[] = [];
